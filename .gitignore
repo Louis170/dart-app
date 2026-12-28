@@ -10,5 +10,6 @@ ml/*.so
 ml/*.log
 .kotlin/
 *.apk
+!update/bullseye.apk
 ml/real/
 __pycache__/

@@ -10,18 +10,19 @@ import org.json.*
 import java.io.*
 import java.net.*
 
-/** Looks for a newer release on GitHub and installs it. Android accepts it only with the same signing key. */
+/** Looks for a newer version in the update folder on GitHub and installs it. Android accepts it only with the same signing key. */
 object Updater {
-    private var url = ""
+    private var url = ""; private var sum = ""; private const val BASE = "https://raw.githubusercontent.com/${BuildConfig.REPO}/main/update/"
     private fun open(u: String) = (URL(u).openConnection() as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 20000; setRequestProperty("Accept", "application/vnd.github+json"); setRequestProperty("User-Agent", "Bullseye") }
     private fun num(v: String) = v.trimStart('v').split('.').map { it.toIntOrNull() ?: 0 }
     fun newer(a: String, b: String): Boolean { val x = num(a); val y = num(b); for (i in 0 until maxOf(x.size, y.size)) { val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }; if (d != 0) return d > 0 }; return false }
-    fun check(a: MainActivity, manual: Boolean) { val o = JSONObject(); try { val c = open("https://api.github.com/repos/${BuildConfig.REPO}/releases/latest"); if (c.responseCode == 404) { if (manual) a.js("update", o.put("text", "Es gibt noch keine Veröffentlichung.").put("toast", true)); return }
-        val j = JSONObject(c.inputStream.bufferedReader().readText()); val v = j.getString("tag_name"); val s = j.getJSONArray("assets"); url = ""; for (i in 0 until s.length()) { val q = s.getJSONObject(i); if (q.getString("name").endsWith(".apk")) url = q.getString("browser_download_url") }
-        if (url.startsWith("https://github.com/${BuildConfig.REPO}/") && newer(v, BuildConfig.VERSION_NAME)) a.js("update", o.put("text", "Version ${BuildConfig.VERSION_NAME}, neu: $v").put("ready", true).put("version", v.trimStart('v')).put("notes", j.optString("body").take(400))) else if (manual) a.js("update", o.put("text", "Version ${BuildConfig.VERSION_NAME} ist aktuell.").put("toast", true))
+    fun check(a: MainActivity, manual: Boolean) { val o = JSONObject(); try { val c = open(BASE + "version.json?t=" + System.currentTimeMillis() / 60000); if (c.responseCode != 200) throw IOException("HTTP " + c.responseCode)
+        val j = JSONObject(c.inputStream.bufferedReader().readText()); val v = j.getString("version"); sum = j.getString("sha256"); url = BASE + "bullseye.apk?v=" + v
+        if (newer(v, BuildConfig.VERSION_NAME)) a.js("update", o.put("text", "Version ${BuildConfig.VERSION_NAME}, neu: $v").put("ready", true).put("version", v).put("notes", j.optString("notes").take(400))) else if (manual) a.js("update", o.put("text", "Version ${BuildConfig.VERSION_NAME} ist aktuell.").put("toast", true))
     } catch (e: Exception) { if (manual) a.js("update", o.put("text", "Keine Verbindung zu GitHub.").put("toast", true)) } }
     fun install(a: MainActivity) { if (!a.packageManager.canRequestPackageInstalls()) { a.runOnUiThread { a.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.packageName))) }; a.js("toast", JSONObject().put("t", "Einmal erlauben, dann das Update nochmal starten.")); return }
         try { val c = open(url); c.setRequestProperty("Accept", "application/octet-stream"); val f = File(a.cacheDir, "update.apk"); c.inputStream.use { i -> f.outputStream().use { i.copyTo(it) } }
+            val md = java.security.MessageDigest.getInstance("SHA-256"); f.inputStream().use { i -> val b = ByteArray(65536); while (true) { val n = i.read(b); if (n < 0) break; md.update(b, 0, n) } }; if (md.digest().joinToString("") { "%02x".format(it) } != sum) throw IOException("Datei unvollständig")
             val pi = a.packageManager.packageInstaller; val p = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL); p.setAppPackageName(a.packageName); if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             pi.openSession(pi.createSession(p)).use { s -> s.openWrite("a", 0, f.length()).use { o -> f.inputStream().use { it.copyTo(o) }; s.fsync(o) }; val fl = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0); s.commit(PendingIntent.getBroadcast(a, 1, Intent(a, InstallReceiver::class.java), fl).intentSender) }
         } catch (e: Exception) { a.js("toast", JSONObject().put("t", "Update hat nicht geklappt: " + (e.message ?: ""))) } }
