@@ -1,0 +1,14 @@
+key/
+local.properties
+build/
+.gradle/
+ml/data/
+ml/__pycache__/
+ml/*.pt
+ml/boards.npy
+ml/*.so
+ml/*.log
+.kotlin/
+*.apk
+ml/real/
+__pycache__/
