@@ -13,3 +13,4 @@ ml/*.log
 !update/bullseye.apk
 ml/real/
 __pycache__/
+ml/*2.pt

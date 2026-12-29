@@ -1,0 +1,1 @@
+A=app/src/main/assets; for k in $1; do echo "== Video $k"; timeout 280 tool/build/install/tool/bin/tool video /tmp/w$k.raw ${2:-1280 720 15.3} $A/coarse.onnx $A/fine.onnx /tmp/g$k.txt 2>&1 | grep -E "GRID|DART|TAKE|frames|xception|at " | cut -c1-90; done

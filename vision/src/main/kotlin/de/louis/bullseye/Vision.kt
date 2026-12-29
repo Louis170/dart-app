@@ -130,17 +130,18 @@ class BoardFinder {
 }
 
 /** Board seen from the front, RGB bytes. n pixels, mm per pixel. */
-class Flat(val n: Int, val mm: Float, val rgb: ByteArray) {
+class Flat(val n: Int, val mm: Float, val rgb: ByteArray, /** false where the camera picture ends */ val ok: BooleanArray? = null) {
     fun lum(i: Int) = ((rgb[3 * i].toInt() and 255) * 77 + (rgb[3 * i + 1].toInt() and 255) * 151 + (rgb[3 * i + 2].toInt() and 255) * 28) shr 8
     companion object {
         fun warp(im: Img, h: DoubleArray, n: Int, mm: Float, cx: Float = 0f, cy: Float = 0f, ss: Int = 1): Flat {
-            val o = ByteArray(n * n * 3); val t = FloatArray(3); val a = FloatArray(3); val k = 1f / (ss * ss)
+            val o = ByteArray(n * n * 3); val vis = BooleanArray(n * n); val t = FloatArray(3); val a = FloatArray(3); val k = 1f / (ss * ss)
             for (y in 0 until n) for (x in 0 until n) { a[0] = 0f; a[1] = 0f; a[2] = 0f
                 for (j in 0 until ss) for (i in 0 until ss) { val px = cx + (x + (i + .5f) / ss - n * .5f) * mm; val py = cy - (y + (j + .5f) / ss - n * .5f) * mm
                     val w = h[6] * px + h[7] * py + h[8]; val u = ((h[0] * px + h[1] * py + h[2]) / w - .5).toFloat(); val v = ((h[3] * px + h[4] * py + h[5]) / w - .5).toFloat()
+                    if (u >= 1 && v >= 1 && u <= im.w - 2 && v <= im.h - 2) vis[y * n + x] = true
                     if (u >= -1 && v >= -1 && u <= im.w && v <= im.h) { im.bil(u, v, t, 0); a[0] += t[0]; a[1] += t[1]; a[2] += t[2] } }
                 val q = 3 * (y * n + x); o[q] = (a[0] * k + .5f).toInt().toByte(); o[q + 1] = (a[1] * k + .5f).toInt().toByte(); o[q + 2] = (a[2] * k + .5f).toInt().toByte() }
-            return Flat(n, mm, o)
+            return Flat(n, mm, o, vis)
         }
     }
 }
@@ -157,10 +158,11 @@ class DartNet(private val brain: Brain) {
         val cy = (bi / m).coerceIn(2, m - 3); val cx = (bi % m).coerceIn(2, m - 3); var s = 1e-6f; var sx = 0f; var sy = 0f
         for (j in -2..2) for (i in -2..2) { val w = sig(o[(cy + j) * m + cx + i]); s += w; sx += w * i; sy += w * j }
         return floatArrayOf((cx + sx / s + .5f - m / 2f) * 2 * mm, -(cy + sy / s + .5f - m / 2f) * 2 * mm, sig(o[bi])) }
-    private fun fine(da: Flat, db: Flat, cx: Float, cy: Float): FloatArray { val ca = crop(da, cx, cy); val cb = crop(db, cx, cy); val x = input(ca, cb); val f = brain.fine(x); val n = 96; val z = FloatArray(x.size); for (c in 0..5) for (y in 0 until n) for (i in 0 until n) z[(c * n + y) * n + i] = x[(c * n + y) * n + n - 1 - i]
+    private fun fine(da: (Float, Float) -> Flat, db: (Float, Float) -> Flat, cx: Float, cy: Float): FloatArray { val ca = da(cx, cy); val cb = db(cx, cy); val x = input(ca, cb); val f = brain.fine(x); val n = 96; val z = FloatArray(x.size); for (c in 0..5) for (y in 0 until n) for (i in 0 until n) z[(c * n + y) * n + i] = x[(c * n + y) * n + n - 1 - i]
         val g = brain.fine(z); val m = 48; val o = FloatArray(m * m); for (y in 0 until m) for (i in 0 until m) o[y * m + i] = (f[y * m + i] + g[y * m + m - 1 - i]) / 2; val q = peak(o, m, .5f); return floatArrayOf(round(cx / .5f) * .5f + q[0], round(cy / .5f) * .5f + q[1], q[2]) }
     /** before / after at 256 px and 0.5 mm detail pictures (800 px). */
-    fun find(a: Flat, b: Flat, da: Flat, db: Flat): Hit? {
+    fun find(a: Flat, b: Flat, da: Flat, db: Flat) = find(a, b, { x, y -> crop(da, x, y) }, { x, y -> crop(db, x, y) })
+    fun find(a: Flat, b: Flat, da: (Float, Float) -> Flat, db: (Float, Float) -> Flat): Hit? {
         val o = brain.coarse(input(a, b)); val m = a.n / 2; val work = o.copyOf(m * m); var best: FloatArray? = null; var bs = 0f; var cs = 0f
         for (k in 0..2) { val p = peak(work, m, a.mm); if (p[2] < (if (k == 0) .04f else .1f)) break
             var q = fine(da, db, p[0], p[1]); if (hypot(q[0] - p[0], q[1] - p[1]) > 7f) { val r = fine(da, db, q[0], q[1]); if (r[2] > q[2] * .6f) q = r }
@@ -176,42 +178,9 @@ class DartNet(private val brain: Brain) {
         for (i in 0 until k) { val w = sig(o[k + i]); if (w < .35f) continue; val x = (i % m + .5f - m / 2f) * 2 * mm; val y = -(i / m + .5f - m / 2f) * 2 * mm; pts += floatArrayOf(x, y, w); s += w; mx += w * x; my += w * y }
         if (pts.size < 5) return null; mx /= s; my /= s; var a = 0f; var b = 0f; var c = 0f; for (p in pts) { val x = p[0] - mx; val y = p[1] - my; a += p[2] * x * x; b += p[2] * x * y; c += p[2] * y * y }
         val th = .5f * atan2(2 * b, a - c); var dx = cos(th); var dy = sin(th); if ((mx - tx) * dx + (my - ty) * dy < 0) { dx = -dx; dy = -dy }; val e = pts.maxOf { (it[0] - mx) * dx + (it[1] - my) * dy }; return floatArrayOf(mx, my, dx, dy, mx + e * dx, my + e * dy) }
-    private fun crop(d: Flat, cx: Float, cy: Float): Flat { val n = 96; val o = ByteArray(n * n * 3); val x0 = round(cx / d.mm).toInt() + d.n / 2 - n / 2; val y0 = -round(cy / d.mm).toInt() + d.n / 2 - n / 2
+    fun crop(d: Flat, cx: Float, cy: Float): Flat { val n = 96; val o = ByteArray(n * n * 3); val x0 = round(cx / d.mm).toInt() + d.n / 2 - n / 2; val y0 = -round(cy / d.mm).toInt() + d.n / 2 - n / 2
         for (y in 0 until n) for (x in 0 until n) { val u = (x + x0).coerceIn(0, d.n - 1); val v = (y + y0).coerceIn(0, d.n - 1); for (c in 0..2) o[3 * (y * n + x) + c] = d.rgb[3 * (v * d.n + u) + c] }; return Flat(n, d.mm, o) }
     companion object { /** brightness change between two pictures (median ratio) */
         fun gain(a: Flat, b: Flat): FloatArray { val g = FloatArray(3); val m = a.n * a.n; val st = max(1, m / 2500); for (c in 0..2) { val r = ArrayList<Float>(); var i = 0; while (i < m) { val p = a.rgb[3 * i + c].toInt() and 255; val q = b.rgb[3 * i + c].toInt() and 255; if (p in 25..240 && q in 15..245) r += p.toFloat() / q; i += st }; r.sort(); g[c] = if (r.size < 30) 1f else r[r.size / 2].coerceIn(.6f, 1.6f) }; return g } }
 }
 
-/** Watches the board: calm picture, new dart, darts pulled out. */
-class Watcher(private val net: DartNet, private val emit: Listener) {
-    interface Listener { fun state(s: String); fun dart(h: Hit, before: Flat, after: Flat); fun takeout() }
-    var h: DoubleArray? = null; var expect = true; var count = 0
-    private var last: Flat? = null; private var ref: Flat? = null; private var refD: Flat? = null; private var empty: Flat? = null; private var calmSince = 0L; private var st = ""; private var on = 0; private var big = false; private var tried: Flat? = null; private var tries = 0; private var pulling = false
-    private fun set(s: String) { if (s != st) { st = s; emit.state(s) } }
-    fun reset(full: Boolean = true) { last = null; ref = null; refD = null; tried = null; pulling = false; st = ""; if (full) { empty = null; on = 0 } }
-    val boardEmpty get() = on == 0
-    /** share of board pixels that differ clearly */
-    fun diff(a: Flat, b: Flat, lim: Int = 26): Double { val g = DartNet.gain(a, b); var k = 0; var n = 0; val c = a.n / 2f
-        for (y in 2 until a.n - 2 step 2) for (x in 2 until a.n - 2 step 2) { val dx = x - c; val dy = y - c; if (dx * dx + dy * dy > c * c * 1.05f) continue; n++; val i = y * a.n + x; var d = 0f
-            // tolerant against tiny shifts: smallest difference to neighbours
-            for (q in 0..2) { val v = (b.rgb[3 * i + q].toInt() and 255) * g[q]; var m = 999f; for (o in intArrayOf(0, 1, -1, a.n, -a.n)) m = min(m, abs((a.rgb[3 * (i + o) + q].toInt() and 255) - v)); d = max(d, m) }; if (d > lim) k++ }
-        return k.toDouble() / n }
-    fun frame(im: Img, t: Long) { val hh = h ?: return; val f = Flat.warp(im, hh, 256, 1.6f); val p = last; last = f; if (p == null) { calmSince = t; return }
-        val mv = diff(p, f, 22); if (mv > .0025) { calmSince = t; if (mv > .05) big = true; if (mv > .02) set("busy"); return }
-        if (t - calmSince < 260) return
-        val r = ref; if (r == null) { ref = f; refD = Flat.warp(im, hh, 800, .5f); if (empty == null) empty = f else if (on == 0 && diff(empty!!, f) > .0016) on = 1; set("ready"); big = false; return }
-        val d = diff(r, f); if (d < .0011) { if (t - calmSince > 1500 && d < .0004) { ref = f; if (t - calmSince > 3000) { refD = Flat.warp(im, hh, 800, .5f); calmSince = t }; if (on == 0) empty = f }; big = false; set("ready"); return }
-        if (d > .42) { set("busy"); return } // someone stands in front
-        val e = empty!!; val dn = diff(e, f); val dr = diff(e, r)
-        if (on > 0 && (dn < .0016 || dn < dr * .3)) { // board is free again
-            on = 0; pulling = false; ref = f; refD = Flat.warp(im, hh, 800, .5f); empty = f; big = false; emit.takeout(); set("ready"); return }
-        if (on > 0 && (pulling || dn < dr * .74)) { pulling = true; ref = f; refD = Flat.warp(im, hh, 800, .5f); set("busy"); return }
-        if (!expect || count >= 3) { set("ready"); if (on == 0) return; return }
-        val tr = tried; if (tr != null && diff(tr, f) < .001 && tries >= 3) { if (t - calmSince > 2500) { ref = f; refD = Flat.warp(im, hh, 800, .5f); if (on == 0) empty = f; tried = null }; return }
-        if (tr == null || diff(tr, f) >= .001) tries = 0; tried = f; tries++
-        val now = Flat.warp(im, hh, 800, .5f); val hit = net.find(r, f, refD!!, now) ?: return
-        val b4 = refD!!; ref = f; refD = now; on++; count++; tried = null; big = false; emit.dart(hit, b4, now); set("ready") }
-    /** after a manual entry: take the present picture as the new starting point */
-    fun rearm() { ref = null; refD = null; tried = null }
-    fun markDart() { on++ }
-}

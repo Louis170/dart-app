@@ -28,7 +28,7 @@ import java.util.zip.*
 
 class MainActivity : ComponentActivity() {
     lateinit var web: WebView; lateinit var cam: CamEngine; private lateinit var tts: TextToSpeech; private var ttsOk = false; private val waiting = ArrayList<Pair<String, Float>>()
-    lateinit var tv: TvServer; lateinit var samples: Samples; private var pres: TvPresentation? = null; private var wantCam = false
+    lateinit var voice: Voice; lateinit var tv: TvServer; lateinit var samples: Samples; private var pres: TvPresentation? = null; private var wantCam = false
     val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }; val io: ExecutorService = Executors.newSingleThreadExecutor()
     private val askCam = registerForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) cam.start() else { wantCam = false; js("toast", JSONObject().put("t", "Ohne Kamera-Erlaubnis kann ich nicht automatisch zählen.")) } }
 
@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(b: Bundle?) {
         super.onCreate(b); enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0)); window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); volumeControlStream = android.media.AudioManager.STREAM_MUSIC
-        samples = Samples(this); cam = CamEngine(this); tv = TvServer(assets)
+        samples = Samples(this); cam = CamEngine(this); tv = TvServer(assets); voice = Voice(this) { js("speech", JSONObject().put("on", it)) }; voice.warm((listOf(20, 19, 18, 17, 16, 15, 5, 1, 12, 7, 3, 14, 9, 11, 8, 10, 6, 13, 4, 2)).flatMap { listOf("$it", "Trippel $it", "Doppel $it") } + listOf("Bullsai", "Singel Bull", "Daneben"), prefs.getFloat("rate", 1.05f))
         tts = TextToSpeech(this) { s -> runOnUiThread { if (s == TextToSpeech.SUCCESS) { val r = tts.setLanguage(Locale.GERMANY); ttsOk = r >= 0; if (!ttsOk) js("toast", JSONObject().put("t", "Bitte in den Android-Einstellungen die deutsche Sprachausgabe laden.")); waiting.forEach { speak(it.first, false, it.second) }; waiting.clear() } } }
         web = WebView(this); web.setBackgroundColor(0xFF0B0708.toInt()); web.settings.apply { javaScriptEnabled = true; domStorageEnabled = true; mediaPlaybackRequiresUserGesture = false; textZoom = 100; allowContentAccess = false }
         web.addJavascriptInterface(Bridge(), "Native"); web.webChromeClient = object : WebChromeClient() { override fun onConsoleMessage(m: ConsoleMessage): Boolean { if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) Log.e("Bullseye", m.message() + " " + m.lineNumber()); return true } }
@@ -53,21 +53,21 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); cam.rotate() }
     override fun onPause() { super.onPause(); web.evaluateJavascript("window.appPause&&appPause()", null) }
     override fun onResume() { super.onResume(); web.evaluateJavascript("window.appResume&&appResume()", null) }
-    override fun onDestroy() { cam.stop(); tts.shutdown(); tv.stop(); pres?.dismiss(); super.onDestroy() }
+    override fun onDestroy() { cam.stop(); tts.shutdown(); voice.close(); tv.stop(); pres?.dismiss(); super.onDestroy() }
     private fun speak(t: String, flush: Boolean, rate: Float) { if (!ttsOk) { if (waiting.size < 4) waiting += Pair(t, rate); return }; tts.setSpeechRate(rate); tts.speak(t, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "u") }
 
     @Suppress("unused") inner class Bridge {
         @JavascriptInterface fun load(k: String): String = prefs.getString("s_$k", "") ?: ""
         @JavascriptInterface fun save(k: String, v: String) { prefs.edit().putString("s_$k", v).apply() }
         @JavascriptInterface fun info(): String = JSONObject().put("version", BuildConfig.VERSION_NAME).put("samples", samples.count()).toString()
-        @JavascriptInterface fun say(t: String, flush: Boolean, rate: Float) = runOnUiThread { speak(t, flush, rate) }
-        @JavascriptInterface fun shutUp() = runOnUiThread { waiting.clear(); tts.stop(); Unit }
+        @JavascriptInterface fun say(t: String, flush: Boolean, rate: Float, mood: String, natural: Boolean) { if (natural && !voice.failed) { if (rate != prefs.getFloat("rate", 0f)) prefs.edit().putFloat("rate", rate).apply(); voice.say(t, flush, rate, mood) } else runOnUiThread { speak(t, flush, rate) } }
+        @JavascriptInterface fun shutUp() = runOnUiThread { waiting.clear(); tts.stop(); voice.stop() }
         @JavascriptInterface fun camStart() = runOnUiThread { wantCam = true; if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start() else askCam.launch(Manifest.permission.CAMERA) }
         @JavascriptInterface fun camStop() = runOnUiThread { wantCam = false; cam.stop() }
         @JavascriptInterface fun view(on: Boolean) { cam.live = on }
         @JavascriptInterface fun zoom(z: Float) = runOnUiThread { cam.zoom(z) }
         @JavascriptInterface fun auto() { cam.search() }
-        @JavascriptInterface fun calib(): String = prefs.getString("calib", "") ?: ""
+        @JavascriptInterface fun twist(k: Int) { cam.twist(k) }
         @JavascriptInterface fun setCalib(s: String) { val a = JSONArray(s); cam.manual(DoubleArray(9) { a.getDouble(it) }) }
         @JavascriptInterface fun expect(on: Boolean, n: Int) { cam.expect(on, n) }
         @JavascriptInterface fun rearm() { cam.rearm() }

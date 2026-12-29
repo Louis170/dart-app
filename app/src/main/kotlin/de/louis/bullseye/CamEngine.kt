@@ -21,52 +21,42 @@ class OrtBrain(c: android.content.Context) : Brain {
     override fun coarse(x: FloatArray) = run(a, x, 256); override fun fine(x: FloatArray) = run(b, x, 96)
 }
 
-class CamEngine(private val act: MainActivity) : Watcher.Listener {
-    private val ex = Executors.newSingleThreadExecutor(); private val finder = BoardFinder(); private val watch by lazy { Watcher(DartNet(OrtBrain(act)), this) }
-    @Volatile var live = false; private var cam: Camera? = null; private var prov: ProcessCameraProvider? = null; private var ana: ImageAnalysis? = null; private var z = 1f
-    private var hn: DoubleArray? = null; private var good = 0.0; private var verify = true; private var search = false; private var on = false; private var buf = ByteArray(0); private var lastLive = 0L; private var lastCheck = 0L; private var bad = 0; private var dim = 0
-    init { val s = act.prefs.getString("calib", null); if (s != null) try { val a = JSONArray(s); hn = DoubleArray(9) { a.getDouble(it) } } catch (_: JSONException) { } }
+class CamEngine(private val act: MainActivity) : Eye.Listener {
+    private val ex = Executors.newSingleThreadExecutor(); private val side = Executors.newSingleThreadExecutor(); private val finder = BoardFinder(); private val eye by lazy { Eye(finder, DartNet(OrtBrain(act)), this) { side.execute(it) } }
+    @Volatile var live = false; private var cam: Camera? = null; private var prov: ProcessCameraProvider? = null; private var ana: ImageAnalysis? = null; private var z = 1f; private var on = false; private var buf = ByteArray(0); private var lastLive = 0L; private var turn = act.prefs.getInt("turn", 0); private var manual: DoubleArray? = null; private var now: Img? = null; private var focused = false
 
-    fun start() { if (on) return; on = true; val f = ProcessCameraProvider.getInstance(act); f.addListener({ try { if (!on) return@addListener; val p = f.get(); prov = p; p.unbindAll()
+    fun start() { if (on) return; on = true; focused = false; val f = ProcessCameraProvider.getInstance(act); f.addListener({ try { if (!on) return@addListener; val p = f.get(); prov = p; p.unbindAll()
         val sel = ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY).setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build()
         val a = ImageAnalysis.Builder().setResolutionSelector(sel).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setTargetRotation(act.display?.rotation ?: 0).build()
-        ex.execute { verify = true; watch.reset() }; a.setAnalyzer(ex) { i -> i.use { try { frame(it) } catch (e: Exception) { Log.e("Bullseye", "frame", e) } } }; ana = a; cam = p.bindToLifecycle(act, CameraSelector.DEFAULT_BACK_CAMERA, a); cam?.cameraControl?.setZoomRatio(z); android.os.Handler(act.mainLooper).postDelayed({ focus() }, 1500)
+        ex.execute { try { eye.search() } catch (e: Throwable) { Log.e("Bullseye", "models", e); act.js("toast", JSONObject().put("t", "Die Erkennung konnte nicht geladen werden.")) } }; a.setAnalyzer(ex) { i -> i.use { try { frame(it) } catch (e: Exception) { Log.e("Bullseye", "frame", e) } } }; ana = a; cam = p.bindToLifecycle(act, CameraSelector.DEFAULT_BACK_CAMERA, a); zoom(z)
     } catch (e: Exception) { Log.e("Bullseye", "cam", e); on = false; act.js("toast", JSONObject().put("t", "Die Kamera lässt sich gerade nicht öffnen.")) } }, act.mainExecutor) }
     fun stop() { on = false; prov?.unbindAll(); cam = null; ana = null }
-    fun rotate() { val r = act.display?.rotation ?: 0; ana?.let { if (it.targetRotation != r) { it.targetRotation = r; ex.execute { verify = true; watch.reset() } } } }
+    fun rotate() { val r = act.display?.rotation ?: 0; ana?.let { if (it.targetRotation != r) { it.targetRotation = r; ex.execute { eye.search() } } } }
     fun zoom(v: Float) { z = v; cam?.let { c -> c.cameraControl.setZoomRatio(v.coerceIn(c.cameraInfo.zoomState.value?.minZoomRatio ?: 1f, c.cameraInfo.zoomState.value?.maxZoomRatio ?: 1f)) } }
-    /** sharp and evenly lit on the board, then hold it */
-    private fun focus() { val c = cam ?: return; val h = hn; val q = if (h != null) Geo.map(h, 0.0, 0.0) else doubleArrayOf(.5, .5); val deg = act.display?.rotation ?: 0
-        // convert upright picture position into sensor direction used by the metering factory
-        val f = ana?.let { SurfaceOrientedMeteringPointFactory(1f, 1f, it) } ?: return; if (q[0] !in 0.0..1.0 || q[1] !in 0.0..1.0) return
-        val rot = c.cameraInfo.getSensorRotationDegrees(deg); val (x, y) = when (rot) { 90 -> kotlin.Pair(q[1], 1 - q[0]); 180 -> kotlin.Pair(1 - q[0], 1 - q[1]); 270 -> kotlin.Pair(1 - q[1], q[0]); else -> kotlin.Pair(q[0], q[1]) }
-        try { c.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(f.createPoint(x.toFloat(), y.toFloat(), .25f), FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE).disableAutoCancel().build()) } catch (_: Exception) { } }
-    fun search() { ex.execute { search = true } }
-    fun manual(h: DoubleArray) { ex.execute { hn = h; good = 0.0; keep(); watch.reset(); verify = false; bad = 0; lastCheck = SystemClock.elapsedRealtime() + 600000 } }
-    fun expect(b: Boolean, n: Int) { ex.execute { watch.expect = b; watch.count = n } }
-    fun rearm() { ex.execute { watch.rearm() } }
-    private fun keep() { hn?.let { act.prefs.edit().putString("calib", JSONArray(it.toList()).toString()).apply() } }
-    private fun tell(score: Double) { act.js("calib", hn?.let { JSONObject().put("H", JSONArray(it.toList())).put("score", score) }) }
+    /** sharpen and expose for the board; the camera keeps adjusting afterwards */
+    private fun focus(h: DoubleArray, w: Int, hh: Int) { val c = cam ?: return; val p = Geo.map(h, 0.0, 0.0); val q = doubleArrayOf(p[0] / w, p[1] / hh); val f = ana?.let { SurfaceOrientedMeteringPointFactory(1f, 1f, it) } ?: return; if (q[0] !in 0.0..1.0 || q[1] !in 0.0..1.0) return
+        val (x, y) = when (c.cameraInfo.getSensorRotationDegrees(act.display?.rotation ?: 0)) { 90 -> kotlin.Pair(q[1], 1 - q[0]); 180 -> kotlin.Pair(1 - q[0], 1 - q[1]); 270 -> kotlin.Pair(1 - q[1], q[0]); else -> kotlin.Pair(q[0], q[1]) }
+        try { c.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(f.createPoint(x.toFloat(), y.toFloat(), .3f), FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE).setAutoCancelDuration(6, TimeUnit.SECONDS).build()) } catch (_: Exception) { } }
+    fun search() { ex.execute { turn = 0; act.prefs.edit().putInt("turn", 0).apply(); eye.twist = 0; eye.search(); focused = false } }
+    fun manual(h: DoubleArray) { ex.execute { manual = h } }
+    fun twist(k: Int) { ex.execute { turn = Math.floorMod(turn + k, 10); act.prefs.edit().putInt("turn", turn).apply(); eye.twist = turn; eye.spin(k) } }
+    fun expect(b: Boolean, n: Int) { ex.execute { eye.expect = b; eye.count = n } }
+    fun rearm() { ex.execute { eye.rearm() } }
 
-    @SuppressLint("UnsafeOptInUsageError") private fun frame(p: ImageProxy) {
-        val pl = p.planes[0]; val n = pl.buffer.remaining(); if (buf.size < n + 8) buf = ByteArray(n + 8); pl.buffer.get(buf, 0, n); val im = Img.of(buf, p.width, p.height, pl.pixelStride, pl.rowStride, p.imageInfo.rotationDegrees); val t = SystemClock.elapsedRealtime()
-        if (im.w != dim) { dim = im.w; watch.reset() }
-        if (search) { search = false; val r = finder.find(im); if (r != null) set(im, r) else { act.js("calib", null); hn = null }; watch.reset(); act.runOnUiThread { focus() } }
-        val h0 = hn
-        if (verify && h0 != null) { verify = false; val r = finder.polish(im, Geo.denorm(h0, im.w, im.h)); if (r.score > .75) set(im, r) else { val g = finder.find(im); if (g != null && g.score > r.score && g.score > .6) set(im, g) else if (r.score < .35) { state("lost"); bad = 3 } else good = r.score }; watch.reset(); lastCheck = t }
-        if (live) { if (t - lastLive > 180) { lastLive = t; show(im) }; return }
-        val h = hn ?: return
-        if (t - lastCheck > (if (bad > 0) 2500 else 6000) && watch.boardEmpty) { lastCheck = t; val r = finder.polish(im, Geo.denorm(h, im.w, im.h), false)
-            if (r.score > .7) { val mv = shift(Geo.denorm(h, im.w, im.h), r.h); bad = 0; if (mv > im.w / 700.0) { set(im, r); watch.reset() } }
-            else if (good > .7 && r.score < good * .7) { bad++; if (bad >= 3) { val g = finder.find(im); if (g != null && g.score > .7) { set(im, g); bad = 0; watch.reset() } else if (bad == 3) state("moved") } } }
-        if (bad >= 3) return
-        watch.h = Geo.denorm(h, im.w, im.h); watch.frame(im, t)
-    }
-    private fun shift(a: DoubleArray, b: DoubleArray) = Geo.CAL.maxOf { val p = Geo.map(a, it[0], it[1]); val q = Geo.map(b, it[0], it[1]); hypot(p[0] - q[0], p[1] - q[1]) }
-    private fun set(im: Img, r: BoardFinder.Result) { hn = Geo.norm(r.h, im.w, im.h); good = r.score; keep(); tell(r.score) }
-    private fun show(im: Img) { val s = 960.0 / max(im.w, im.h); val w = (im.w * s).toInt(); val h = (im.h * s).toInt(); val px = IntArray(w * h); for (y in 0 until h) { val v = (y / s).toInt(); for (x in 0 until w) { val u = (x / s).toInt(); px[y * w + x] = (255 shl 24) or (im.ch(u, v, 0) shl 16) or (im.ch(u, v, 1) shl 8) or im.ch(u, v, 2) } }
-        val b = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888); val o = ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.JPEG, 72, o); b.recycle(); act.js("frame", JSONObject().put("jpg", Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP))) }
+    private fun frame(p: ImageProxy) { val pl = p.planes[0]; val n = pl.buffer.remaining(); if (buf.size < n + 8) buf = ByteArray(n + 8); pl.buffer.get(buf, 0, n); val im = Img.of(buf, p.width, p.height, pl.pixelStride, pl.rowStride, p.imageInfo.rotationDegrees); val t = SystemClock.elapsedRealtime(); eye.scan = !live; eye.twist = turn
+        manual?.let { eye.forget(); eye.place(im, Geo.denorm(it, im.w, im.h), 1.0); manual = null }
+        eye.frame(im, t); if (t - lastLive > 125) { lastLive = t; show(im) } }
+    private fun mark(q: Seen): JSONObject = JSONObject().put("x", q.x.toDouble()).put("y", q.y.toDouble()).put("tx", q.tailX.toDouble()).put("ty", q.tailY.toDouble())
+    /** the picture for the screen together with everything that was recognised in it */
+    private fun show(im: Img) { val h = eye.h; val good = h != null && eye.lost == 0; var x0 = 0.0; var y0 = 0.0; var cw = im.w.toDouble(); var chh = im.h.toDouble()
+        if (good && !live) { val q = (0 until 24).map { val a = it * PI / 12; Geo.map(h!!, 232 * sin(a), 232 * cos(a)) }; val l = q.minOf { it[0] }; val r = q.maxOf { it[0] }; val u = q.minOf { it[1] }; val d = q.maxOf { it[1] }; val s = (max(r - l, d - u) * 1.06).coerceIn(80.0, max(im.w, im.h).toDouble()); val bw = min(s, im.w.toDouble()); val bh = min(s, im.h.toDouble()); x0 = ((l + r) / 2 - bw / 2).coerceIn(0.0, im.w - bw); y0 = ((u + d) / 2 - bh / 2).coerceIn(0.0, im.h - bh); cw = bw; chh = bh }
+        val s = (if (live) 960 else 680) / max(cw, chh); val w = (cw * s).toInt(); val hh = (chh * s).toInt(); val px = IntArray(w * hh); for (y in 0 until hh) { val v = min(im.h - 1, (y0 + y / s).toInt()); for (x in 0 until w) { val u = min(im.w - 1, (x0 + x / s).toInt()); px[y * w + x] = (255 shl 24) or (im.ch(u, v, 0) shl 16) or (im.ch(u, v, 1) shl 8) or im.ch(u, v, 2) } }
+        val o = JSONObject(); if (good) { val a = h!!; o.put("H", JSONArray(DoubleArray(9) { when (it) { 0, 1, 2 -> (a[it] - x0 * a[6 + it]) / cw; 3, 4, 5 -> (a[it] - y0 * a[3 + it]) / chh; else -> a[it] } }.toList()))
+            o.put("k", JSONArray(eye.tr.knots.map { JSONArray(listOf(it.x.roundToInt(), it.y.roundToInt(), if (it.ok) 1 else 0)) }))
+            o.put("d", JSONArray(eye.darts.map { mark(it) })); val m = eye.maybe; if (m != null) o.put("m", mark(m)) }
+        side.execute { val b = Bitmap.createBitmap(px, w, hh, Bitmap.Config.ARGB_8888); val out = ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.JPEG, 70, out); b.recycle(); o.put("jpg", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)); act.js("live", o) } }
     override fun state(s: String) { act.js("state", JSONObject().put("s", s)) }
     override fun dart(h: Hit, before: Flat, after: Flat) { val id = act.samples.add(before, after, h); act.js("dart", JSONObject().put("id", id).put("x", h.x.toDouble()).put("y", h.y.toDouble()).put("conf", h.conf.toDouble()).put("tx", h.tailX.toDouble()).put("ty", h.tailY.toDouble())) }
     override fun takeout() { act.js("takeout", JSONObject()) }
+    override fun grid(h: DoubleArray, w: Int, hh: Int, score: Double) { if (!focused) { focused = true; act.runOnUiThread { focus(h, w, hh) } } }
 }

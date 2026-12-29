@@ -1,13 +1,13 @@
-# Bullseye
+# Darts und Bier, mein Lebenselixier
 
-Dart-App für Android. Das Handy steht auf einem Stativ, erkennt die Treffer mit der Kamera, sagt sie an, rechnet und zeigt immer das beste nächste Ziel. Zehn Spielmodi, TV-Ansicht im WLAN, Updates direkt aus diesem Repository.
+Dart-App für Android. Das Handy steht auf einem Stativ, erkennt die Treffer mit der Kamera, sagt sie an, rechnet und zeigt immer das beste nächste Ziel. Zehn Spielmodi, natürliche Stimme, Musik in spannenden Momenten, TV-Ansicht im WLAN, Updates direkt aus diesem Repository.
 
 ## Installieren
 [`update/bullseye.apk`](update/bullseye.apk) laden und auf dem Handy öffnen. Danach meldet die App neue Versionen selbst.
 
 ## Aufbau
 - `app/` Android-App (Kamera, Sprachansage, TV-Server, Updater). Oberfläche und Spiellogik in `app/src/main/assets/www`.
-- `vision/` Erkennung: Scheibe finden, Gitter anpassen, Dart-Linie und Spitze bestimmen, Wurf und Herausziehen unterscheiden.
+- `vision/` Erkennung: Scheibe finden (`Vision.kt`), Gitter über Knotenpunkte in jedem Bild nachführen (`Tracker.kt`), Dauerscan nach neuen Darts (`Eye.kt`).
 - `tool/` Testprogramm für Fotos und Videos am PC.
 - `ml/` Bildgenerator (`render.c`, `gen.py`), Training (`train.py`) und Messung.
 
@@ -19,4 +19,6 @@ Dart-App für Android. Das Handy steht auf einem Stativ, erkennt die Treffer mit
 
 ## Quellen
 - Training: selbst erzeugte 3D-Bilder und Fotos aus dem DeepDarts-Datensatz (McNally u. a., 2021, DOI 10.21227/05e7-xs69).
+- Stimme: Piper-Modell "thorsten_emotional" (Thorsten-Voice, CC0), Sprachausgabe über sherpa-onnx (Apache 2.0), Aussprachedaten von eSpeak NG (GPL 3).
+- Musik und Holztexturen: selbst erzeugt.
 - Schriften: Barlow und Barlow Condensed (SIL Open Font License).

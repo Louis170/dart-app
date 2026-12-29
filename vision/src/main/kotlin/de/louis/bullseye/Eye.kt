@@ -1,0 +1,83 @@
+package de.louis.bullseye
+
+import kotlin.math.*
+
+class Seen(val x: Float, val y: Float, val tailX: Float, val tailY: Float, val conf: Float, val sure: Boolean)
+
+/** The permanent scan: keeps the grid on the board and checks all the time whether something new is sticking in it. */
+class Eye(private val finder: BoardFinder, private val net: DartNet, private val emit: Listener, private val later: (() -> Unit) -> Unit = { it() }) {
+    interface Listener { fun state(s: String); fun dart(h: Hit, before: Flat, after: Flat); fun takeout(); fun grid(h: DoubleArray, w: Int, hh: Int, score: Double) }
+    val tr = Tracker(); @Volatile var h: DoubleArray? = null; var expect = true; var count = 0; var scan = true; var lost = 0; val darts = ArrayList<Seen>(); var maybe: Seen? = null; var change = 0.0; var noise = 0f; var trace: ((String) -> Unit)? = null
+    private val buf = ArrayList<Flat>(); private val sh = ArrayList<Float>(); private var ref: Flat? = null; private var refD: Flat? = null; private var empty: Flat? = null; private var on = 0; private var st = ""; private var lastScan = 0L; private var lastWarp = 0L; private val hits = ArrayList<Pair<Long, Hit>>(); private var odd = 0L; private var free = 0L; private var pulling = false; private var searching = false; private var found: Triple<Img, DoubleArray, Double>? = null; private var tryAt = 0L; private var dim = 0; private var settle = 0; private var gone = 0L; private var w = 0; private var hh = 0; private var hand = 0L; private var noHit = 0
+    val boardEmpty get() = on == 0
+    private fun set(s: String) { if (s != st) { st = s; emit.state(s) } }
+    fun forget() { buf.clear(); ref = null; refD = null; empty = null; on = 0; hits.clear(); darts.clear(); maybe = null; pulling = false; st = ""; odd = 0; free = 0; settle = 0 }
+    /** picture after a manual entry is the new starting point */
+    fun rearm() { ref = null; refD = null; hits.clear(); maybe = null; odd = 0; settle = 0 }
+    fun place(im: Img, H: DoubleArray, score: Double) { tr.bind(Lum(im), H); h = H; lost = 0; gone = 0; emit.grid(H, im.w, im.h, score) }
+    /** the user turned the grid (in steps of two fields, so that the colours still match) */
+    var twist = 0
+    private fun turnBy(H: DoubleArray, k: Int): DoubleArray { val a = k * Math.PI / 5; val c = cos(a); val s = sin(a); return DoubleArray(9) { i -> val r = i / 3 * 3; when (i % 3) { 0 -> H[r] * c - H[r + 1] * s; 1 -> H[r] * s + H[r + 1] * c; else -> H[i] } } }
+    fun spin(k: Int) { val o = h ?: return; val n = turnBy(o, k); tr.h = n; h = n; tr.rebind = true; forget() }
+    fun search() { h = null; tr.h = null; lost = 99; tryAt = 0; searching = false; found = null; forget() }
+
+    fun frame(im: Img, t: Long) { if (im.w != dim) { dim = im.w; if (h != null) { h = null; tr.h = null; forget() } }; w = im.w; hh = im.h; val l = Lum(im)
+        val f = found; if (f != null) { found = null; searching = false; val s = im.w.toDouble() / f.first.w; val small = Lum(f.first); val keep = tr.h; tr.bind(small, f.second); val hs = DoubleArray(9) { if (it < 6) f.second[it] * s else f.second[it] }; tr.h = hs
+            if (tr.follow(l, true)) { val r = finder.polish(im, tr.h!!, false); if (r.score > f.third - .12) tr.h = r.h; val old = h; tr.bind(l, tr.h!!); h = tr.h; lost = 0; if (gone > 0 && t - gone > 700 || old == null || turned(old, h!!) > .12) back(); emit.grid(h!!, im.w, im.h, r.score) } else { tr.h = keep; tryAt = t + 150 } }
+        if (tr.rebind && tr.h != null) { tr.rebind = false; tr.bind(l, tr.h!!) }
+        if (tr.h != null && lost < 90) { if (tr.follow(l, lost > 0)) { h = tr.h; if (lost > 0) { hits.clear(); buf.clear() }; lost = 0; gone = 0 } else { lost++; if (gone == 0L) gone = t } }
+        if (h == null || lost > 0) { maybe = null; if (lost > 6 || h == null) set("lost"); if ((h == null || lost > 4) && !searching && t >= tryAt) { searching = true; val c = copy(im); val H0 = h; val s = c.w.toDouble() / im.w; later { var r: BoardFinder.Result? = null; if (H0 != null) { val p = finder.polish(c, DoubleArray(9) { if (it < 6) H0[it] * s else H0[it] }); if (p.score > .72) r = p }; if (r == null) r = finder.find(c)?.let { if (twist == 0) it else BoardFinder.Result(turnBy(it.h, twist), it.score) }; if (r != null && r.score > .6) found = Triple(c, r.h, r.score) else { searching = false; tryAt = t + 400 } } }; return }
+        if (!scan) return
+        if (t - lastWarp < 45) return; lastWarp = t; look(im, h!!, t) }
+    /** view changed a lot (cut in a video, phone moved): compare only with what is visible from now on */
+    private fun back() { buf.clear(); hits.clear(); maybe = null; ref = null; refD = null; settle = 0; if (on == 0) empty = null; else recheck = true }
+    private var recheck = false; private var less = false; private var calm = 0; private var lastOdd = 0L
+    private fun turned(a: DoubleArray, b: DoubleArray): Double { fun q(h: DoubleArray): DoubleArray { val c = Geo.map(h, 0.0, 0.0); val x = Geo.map(h, 100.0, 0.0); val y = Geo.map(h, 0.0, 100.0); val l = hypot(y[0] - c[0], y[1] - c[1]); return doubleArrayOf((x[0] - c[0]) / l, (x[1] - c[1]) / l) }; val u = q(a); val v = q(b); return hypot(u[0] - v[0], u[1] - v[1]) }
+    private fun copy(im: Img): Img { val s = max(1.0, max(im.w, im.h) / 1100.0); val nw = (im.w / s).toInt(); val nh = (im.h / s).toInt(); val b = ByteArray(nw * nh * 3); val o = FloatArray(3); for (y in 0 until nh) for (x in 0 until nw) { im.bil(((x + .5) * s - .5).toFloat(), ((y + .5) * s - .5).toFloat(), o, 0); for (c in 0..2) b[3 * (y * nw + x) + c] = o[c].toInt().toByte() }; return Img.of(b, nw, nh, 3, nw * 3, 0) }
+
+    private fun mean(n: Int): Flat { val l = buf.takeLast(n + 1); val m = if (l.size <= 2) l else { val q = sh.takeLast(l.size); l.indices.sortedByDescending { q[it] }.take(l.size - 1 - (if (l.size > 4) 1 else 0)).map { l[it] } }; val a = m[0]; if (m.size == 1) return a; val o = ByteArray(a.rgb.size); for (i in o.indices) { var s = 0; for (f in m) s += f.rgb[i].toInt() and 255; o[i] = (s / m.size).toByte() }; val v = BooleanArray(a.n * a.n) { i -> m.all { it.ok == null || it.ok[i] } }; return Flat(a.n, a.mm, o, v) }
+    /** where one of the two pictures shows nothing, both get the same content */
+    private fun fill(r: Flat, c: Flat): Flat { val o = c.rgb.copyOf(); for (i in 0 until c.n * c.n) if ((c.ok != null && !c.ok[i]) || (r.ok != null && !r.ok[i])) for (q in 0..2) o[3 * i + q] = r.rgb[3 * i + q]; return Flat(c.n, c.mm, o, c.ok) }
+    /** b with the local brightness of a, so flicker and shadows do not count as change */
+    private fun level(a: Flat, b: Flat): Flat { val g = 8; val n = a.n; val c = n / g; val k = Array(3) { FloatArray(g * g) }; val v = FloatArray(c * c / 4)
+        for (q in 0..2) for (j in 0 until g) for (i in 0 until g) { var m = 0; for (y in 0 until c step 2) for (x in 0 until c step 2) { val p = 3 * ((j * c + y) * n + i * c + x) + q; val u = a.rgb[p].toInt() and 255; val w = b.rgb[p].toInt() and 255; if (u > 12 && w > 12) v[m++] = u.toFloat() / w }; k[q][j * g + i] = if (m < 20) 1f else { v.sort(0, m); v[m / 2].coerceIn(.55f, 1.8f) } }
+        val o = ByteArray(b.rgb.size); for (y in 0 until n) { val gy = ((y + .5f) / c - .5f).coerceIn(0f, g - 1.001f); val y0 = gy.toInt(); val fy = gy - y0; for (x in 0 until n) { val gx = ((x + .5f) / c - .5f).coerceIn(0f, g - 1.001f); val x0 = gx.toInt(); val fx = gx - x0; for (q in 0..2) { val z = k[q]; val i = y0 * g + x0; val m = (z[i] * (1 - fx) + z[i + 1] * fx) * (1 - fy) + (z[i + g] * (1 - fx) + z[i + g + 1] * fx) * fy; val p = 3 * (y * n + x) + q; o[p] = min(255f, (b.rgb[p].toInt() and 255) * m).toInt().toByte() } } }; return Flat(n, a.mm, o) }
+    /** share of clearly different board pixels; small shifts are tolerated */
+    fun diff(a: Flat, b0: Flat, lim: Float, map: ArrayList<FloatArray>? = null): Double { val b = level(a, b0); var k = 0; var n = 0; val c = a.n / 2f; val N = a.n
+        for (y in 2 until N - 2 step 2) for (x in 2 until N - 2 step 2) { val dx = x - c; val dy = y - c; if (dx * dx + dy * dy > c * c * 1.05f) continue; n++; val i = y * N + x; if ((a.ok != null && !a.ok[i]) || (b0.ok != null && !b0.ok[i])) continue; var d = 0
+            for (q in 0..2) { val v = b.rgb[3 * i + q].toInt() and 255; var lo = 255; var hi = 0; for (o in intArrayOf(0, 1, -1, N, -N)) { val u = a.rgb[3 * (i + o) + q].toInt() and 255; if (u < lo) lo = u; if (u > hi) hi = u }; val e = if (v < lo) lo - v else if (v > hi) v - hi else 0; if (e > d) d = e }
+            val lum = a.rgb[3 * i + 1].toInt() and 255; if (d > lim * (.5f + .5f * min(1f, lum / 110f))) { k++; map?.add(floatArrayOf((x + .5f - c) * a.mm, -(y + .5f - c) * a.mm)) } }
+        return k.toDouble() / n }
+    /** is there clearly more change along the line that was found than anywhere else? */
+    private fun backed(m: List<FloatArray>, h: Hit): Float { val k = near(m, h); val few = if (h.conf >= .55f) 3 else 6; if (k < few) return 0f; val l = min(hypot(h.tailX - h.x, h.tailY - h.y), 150f) + 9; val zone = l * 34 + 250; val all = 132000f; return (k / zone) / ((m.size - k) / (all - zone) + 1.2e-4f) }
+    private fun near(m: List<FloatArray>, h: Hit): Int { val dx = h.tailX - h.x; val dy = h.tailY - h.y; val l = dx * dx + dy * dy; var k = 0; for (p in m) { val u = if (l < 1) 0f else (((p[0] - h.x) * dx + (p[1] - h.y) * dy) / l).coerceIn(0f, 1.25f); if (hypot(p[0] - h.x - u * dx, p[1] - h.y - u * dy) < 9 + 20 * u) k++ }; return k }
+    private fun sharp(f: Flat): Float { var s = 0L; val n = f.n; for (y in 48 until n - 48 step 3) for (x in 48 until n - 48 step 3) { val i = 3 * (y * n + x) + 1; val a = f.rgb[i].toInt() and 255; s += abs(a - (f.rgb[i + 3].toInt() and 255)) + abs(a - (f.rgb[i + 3 * n].toInt() and 255)) }; return s.toFloat() }
+    private fun spread(a: Flat, b: Flat): Float { val s = IntArray(256); var n = 0; val g = DartNet.gain(a, b); for (i in 0 until a.n * a.n step 7) { s[min(255, abs((a.rgb[3 * i + 1].toInt() and 255) - ((b.rgb[3 * i + 1].toInt() and 255) * g[1]).toInt()))]++; n++ }; var k = 0; for (i in 0..255) { k += s[i]; if (k > n * .7) return i.toFloat() }; return 255f }
+
+    private fun look(im: Img, H: DoubleArray, t: Long) { val f = Flat.warp(im, H, 256, 1.6f); buf += f; sh += sharp(f); while (buf.size > 7) buf.removeAt(0); while (sh.size > buf.size) sh.removeAt(0); if (buf.size < 4) { if (st == "lost" || st == "") set("busy"); return }
+        val cur = mean(4); noise = noise * .9f + .1f * spread(buf[buf.size - 1], buf[buf.size - 2]); val lim = (12 + 1.8f * noise).coerceIn(16f, 48f)
+        val r = ref; if (r == null) { settle++; if (settle < 6) return; val m = mean(6); ref = m; refD = detail(im, H); val e = empty; if (e == null) { empty = m; on = 0 } else { val d = diff(e, m, lim); if (d > .0015) on = max(on, 1) else if (on > 0) { on = 0; darts.clear(); emit.takeout() } }; recheck = false; set("ready"); return }
+        val map = ArrayList<FloatArray>(); val d = diff(r, cur, lim, map); change = d; val e = empty!!; trace?.invoke("d=%.4f noise=%.1f on=%d".format(d, noise, on))
+        if (d < .0006) { // nothing new
+            calm++; if (calm < 4) return; maybe = null; hits.clear(); odd = 0; hand = 0; noHit = 0; if (t - lastOdd > 2500) { lastOdd = t - 1300; ref = mean(6); refD = detail(im, H); if (on == 0) empty = ref }; set("ready"); return }
+        calm = 0; lastOdd = t; if (odd == 0L) odd = t
+        if (d > .2) { hand = t; maybe = null; hits.clear(); set("busy"); return } // hand or person in front
+        // darts pulled out?
+        if (on > 0) { val ma = ArrayList<FloatArray>(); val mb = ArrayList<FloatArray>(); val dn = diff(e, cur, lim, ma); val dr = diff(e, r, lim, mb); val known = darts.map { Hit(it.x, it.y, 1f, it.tailX, it.tailY) }.filter { near(mb, it) >= 5 }; val fr = if (known.isEmpty()) dn < max(.0006, min(.006, dr * .28)) else dn < max(.0008, min(.012, dr * .55)) && known.all { near(ma, it) < near(mb, it) * .35f }; if (fr) { if (free == 0L) free = t; if (t - free > 260) { on = 0; pulling = false; free = 0; ref = mean(6); refD = detail(im, H); empty = ref; darts.clear(); hits.clear(); maybe = null; odd = 0; emit.takeout(); set("ready") }; return } else free = 0
+            if (pulling) { if (dn > dr * .9) pulling = false; set("busy"); return }; less = dn < dr * .72 && dr > .004 } else less = false
+        if (!expect || count >= 3) { if (less && t - odd > 350) pulling = true; set("ready"); return }
+        if (t - lastScan < 110) return; lastScan = t; set("scan")
+        val hit = net.find(r, fill(r, cur), { x, y -> net.crop(refD!!, x, y) }, { x, y -> patch(im, H, x, y) }); trace?.invoke("  scan " + (hit?.let { "%.0f %.0f %.2f b%.2f".format(it.x, it.y, it.conf, backed(map, it)) } ?: "-"))
+        val proof = if (hit == null) 0f else backed(map, hit); val want = if (hit != null && hit.conf >= .5f) 2f else 4f
+        if (hit == null || proof <= want || hit.conf <= (if (proof >= 30f) .1f else .25f)) { noHit++; if (less && t - odd > 500) { pulling = true; set("busy"); return }; if (noHit > 3) { hits.clear(); maybe = null }; if (t - odd > 3200 && noHit > 8) { ref = mean(6); refD = detail(im, H); if (on == 0) empty = ref; odd = 0; noHit = 0 }; return }
+        if (on > 0) { val a = ArrayList<FloatArray>(); val b = ArrayList<FloatArray>(); diff(e, cur, lim, a); diff(e, r, lim, b); if (near(a, hit) < near(b, hit) * .6f) { hits.clear(); maybe = null; if (less && t - odd > 250) { pulling = true; set("busy") }; return } } // a dart left, none came
+        noHit = 0; maybe = Seen(hit.x, hit.y, hit.tailX, hit.tailY, hit.conf, false); hits += Pair(t, hit); while (hits.isNotEmpty() && t - hits[0].first > 1500) hits.removeAt(0)
+        val same = hits.filter { hypot(it.second.x - hit.x, it.second.y - hit.y) < 6f }; val need = if (near(map, hit) < 6) 6 else if (hit.conf > .5f) 3 else if (hit.conf > .25f) 4 else 5
+        val wait = if (hit.conf > .5f) 240L else 700L; if (same.size < need || t - same[0].first < wait || same.size * 2 < hits.size) return
+        // several looks at the same dart: middle value is steadier than a single one
+        val late = same.takeLast(5); val xs = late.map { it.second.x }.sorted(); val ys = late.map { it.second.y }.sorted(); val b = same.maxByOrNull { it.second.conf }!!.second; val fin = Hit(xs[xs.size / 2], ys[ys.size / 2], b.conf, b.tailX, b.tailY)
+        if (darts.any { hypot(it.x - fin.x, it.y - fin.y) < 1.2f && d < .004 }) { hits.clear(); return }
+        val now = detail(im, H); val was = refD!!; ref = mean(4); refD = now; on++; count++; hits.clear(); maybe = null; odd = 0; darts += Seen(fin.x, fin.y, fin.tailX, fin.tailY, fin.conf, true); emit.dart(fin, was, now); set("ready") }
+    private fun detail(im: Img, H: DoubleArray) = Flat.warp(im, H, 800, .5f)
+    private fun patch(im: Img, H: DoubleArray, x: Float, y: Float) = Flat.warp(im, H, 96, .5f, round(x / .5f) * .5f, round(y / .5f) * .5f)
+}

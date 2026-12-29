@@ -44,7 +44,7 @@ function values(sigma, out, upto) { // erwartete Zahl Darts bis zum Checkout
     let best = Infinity, ba = null;
     if (r >= minLeft(out)) D.forEach((h, i) => {
       const left = r - val(AIMS[i]); if (!(left >= minLeft(out) || (left === 0 && outOk(AIMS[i], out)))) return;
-      if (sigma >= 25 && r <= 120 && AIMS[i].m === 3 && (AIMS[i].n < 14 || r <= 60)) return;
+      if (sigma >= 25 && AIMS[i].m === 3 && (AIMS[i].n < 14 || r <= 60)) return; if (r > 180 && sigma < 60 && AIMS[i].n < 19) return;
       let stay = 0, e = 1;
       for (const o of h) {
         const q = r - o.n * o.m;
@@ -175,7 +175,7 @@ const MODES = {
   highscore: { name: 'High Score', sub: 'So viele Punkte wie möglich', info: 'Wer nach allen Runden die meisten Punkte hat, gewinnt.',
     options: [opt('rounds', 'Runden', [[5, '5'], [8, '8'], [10, '10'], [15, '15']], 8)], rounds: g => g.o.rounds,
     init(p) { p.score = 0; }, dart(g, p, d) { p.score += val(d); return { pts: val(d) }; },
-    target(g, p) { const s = sigmaFor(p.level, avg3(p)) || 8, D = dists(s); let b = 0, bi = 0; D.forEach((h, i) => { const e = h.reduce((a, o) => a + o.p * o.n * o.m, 0); if (e > b + 1e-9) { b = e; bi = i; } }); return { path: [AIMS[bi]], text: 'Bestes Ziel' }; },
+    target(g, p) { const s = sigmaFor(p.level, avg3(p)) || 8, D = dists(s); let b = 0, bi = 0; D.forEach((h, i) => { if (AIMS[i].n < 19 && s < 60) return; const e = h.reduce((a, o) => a + o.p * o.n * o.m, 0); if (e > b + 1e-9) { b = e; bi = i; } }); return { path: [AIMS[bi]], text: 'Bestes Ziel' }; },
     big: p => p.score, rank: p => -p.score },
   bob: { name: "Bob's 27", sub: 'Doppel-Training', info: 'Start mit 27 Punkten. Jede Runde drei Darts auf ein Doppel, ohne Treffer wird abgezogen.', options: [], rounds: () => 21,
     init(p) { p.score = 27; }, startTurn(g, p) { p.hits = 0; }, num: g => g.round === 21 ? 25 : g.round,
@@ -258,5 +258,17 @@ function view(g) {
     darts: g.darts.map(d => ({ s: short(d), x: d.x, y: d.y, n: d.n, m: d.m })), goal: t.path.map(short), goalText: t.text || '', finish: !!t.finish,
     players: g.players.map(p => ({ name: p.name, bot: p.bot, big: String(M.big(p, g)), extra: M.extra ? M.extra(p, g) : '', legs: p.legs, sets: p.sets, out: p.out, killer: !!p.killer, num: g.mode === 'killer' ? p.num : 0, marks: p.marks || null, avg: p.st.darts ? +(p.st.pts / p.st.darts * 3).toFixed(1) : 0, f9: p.st.f9d ? +(p.st.f9p / p.st.f9d * 3).toFixed(1) : 0, darts: p.st.darts, t180: p.st.t180, t140: p.st.t140, t100: p.st.t100, best: p.st.best, bestOut: p.st.bestOut })), log: g.log.slice(-8) };
 }
-root.Dart = { ORDER, R, MODES, AIMS, val, fromXY, center, short, spoken, parse, checkout, x01Path, values, sigmaFor, create, addDart, next, target, view, botThrow, clone, hydrate, avg3 };
+/* Wie spannend ist es gerade? 0 ruhig, 1 gespannt, 2 Action */
+function excite(g) {
+  if (g.over) return 0; const M = MODES[g.mode], p = g.players[g.turn], left = 3 - g.darts.length, many = g.players.length > 1;
+  if (g.mode === 'x01') { if (g.legWon) return 0; const low = Math.min(...g.players.map(q => q.open ? q.rem : 999)); if (!g.wait && p.open && p.rem <= 100) { const c = checkout(p.rem, left, g.o.out); if (c) return c.length === 1 ? 2 : 1; } return low <= 40 ? 1 : 0; }
+  if (g.mode === 'cricket') { const m = Math.min(...g.players.map(q => M.nums.reduce((a, n) => a + 3 - q.marks[n], 0))); return m <= 3 ? 2 : m <= 7 ? 1 : 0; }
+  if (g.mode === 'clock') { const m = Math.min(...g.players.map(q => M.len(g) - q.pos)); return m <= 1 ? 2 : m <= 4 ? 1 : 0; }
+  if (g.mode === 'killer') { const al = g.players.filter(q => !q.out), one = al.some(q => q.lives === 1); return one && al.length === 2 ? 2 : one || al.length === 2 ? 1 : 0; }
+  if (g.mode === 'checkout') { const t = target(g); return t.finish ? (t.path.length === 1 ? 2 : 1) : 0; }
+  if (g.mode === 'elimination') { const m = g.o.goal - Math.max(...g.players.map(q => q.score)); return m <= 60 ? 2 : m <= 120 ? 1 : 0; }
+  if (g.mode === 'shanghai' && new Set(g.darts.filter(q => q.n === g.round).map(q => q.m)).size === 2 && !g.wait) return 2;
+  const r = M.rounds ? M.rounds(g) - g.round : 9; return r === 0 && many ? 2 : r <= 1 ? 1 : 0;
+}
+root.Dart = { excite, ORDER, R, MODES, AIMS, val, fromXY, center, short, spoken, parse, checkout, x01Path, values, sigmaFor, create, addDart, next, target, view, botThrow, clone, hydrate, avg3 };
 })(typeof window !== 'undefined' ? window : module.exports);
