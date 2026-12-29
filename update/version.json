@@ -1,1 +1,1 @@
-{"version": "1.1.0", "notes": "Neuer Name, Gitter klebt an der Scheibe, Dauerscan auch bei wackelnder Kamera, Kamerabild im Spiel, neue Stimme, Holz-Look und Musik.", "sha256": "7d99fee48f4b453921ec7fd0d340f91ca5be3589372c0d3de18ea08cf9de41db"}
+{"version": "1.2.0", "notes": "Strich geht jetzt vom Dart-Ende bis zur Spitze, der schwarze Außenring wird erkannt, neue Erkennung mit deutlich mehr Trainingsbildern, neue Stimme: Stadion-Moderator (unter Mehr, Stimme).", "sha256": "63bc65e1714ff2f79ccb60af5c35223a8c4fe8c3da78bcb8d8e99ab965bd3907"}

@@ -28,4 +28,4 @@ async def main():
         ov=await pg.evaluate("[...document.querySelectorAll('.screen.on *')].filter(e=>{const r=e.getBoundingClientRect();return r.width&&r.right>innerWidth+2&&!e.closest('svg')&&!e.closest('.strip')}).map(e=>e.className).slice(0,5)");print('overflow',ov,'errors',errs)
     c=await b.new_context(viewport={'width':1920,'height':1080});pg=await c.new_page();await pg.goto(W+'tv.html')
     s=await pg.evaluate('''()=>{const g=Dart.create({mode:'x01',options:{start:501},players:[{name:'Louis'},{name:'Tom'},{name:'Anna'}]});['T20','T20','20'].forEach(d=>Dart.addDart(g,Dart.parse(d)));Dart.next(g);Dart.next(g);Dart.next(g);g.players[0].rem=121;const c=Dart.center(20,3);Dart.addDart(g,{n:20,m:3,x:c[0],y:c[1]});tvState(JSON.stringify(Dart.view(g)))}''');await pg.wait_for_timeout(200);await pg.screenshot(path='/tmp/tv1.png');await pg.evaluate('s=>tvState(s)',v);await pg.screenshot(path='/tmp/tv2.png');await b.close()
-asyncio.run(main())
+if __name__=="__main__":asyncio.run(main())

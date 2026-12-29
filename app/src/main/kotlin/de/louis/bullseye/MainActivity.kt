@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface fun save(k: String, v: String) { prefs.edit().putString("s_$k", v).apply() }
         @JavascriptInterface fun info(): String = JSONObject().put("version", BuildConfig.VERSION_NAME).put("samples", samples.count()).toString()
         @JavascriptInterface fun say(t: String, flush: Boolean, rate: Float, mood: String, natural: Boolean) { if (natural && !voice.failed) { if (rate != prefs.getFloat("rate", 0f)) prefs.edit().putFloat("rate", rate).apply(); voice.say(t, flush, rate, mood) } else runOnUiThread { speak(t, flush, rate) } }
+        @JavascriptInterface fun clips(j: String, flush: Boolean, rate: Float) { val a = org.json.JSONArray(j); voice.clips((0 until a.length()).map { val q = a.getJSONArray(it); Pair(q.getString(0), q.getString(1)) }, flush, rate) }
         @JavascriptInterface fun shutUp() = runOnUiThread { waiting.clear(); tts.stop(); voice.stop() }
         @JavascriptInterface fun camStart() = runOnUiThread { wantCam = true; if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start() else askCam.launch(Manifest.permission.CAMERA) }
         @JavascriptInterface fun camStop() = runOnUiThread { wantCam = false; cam.stop() }
@@ -71,7 +72,7 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface fun setCalib(s: String) { val a = JSONArray(s); cam.manual(DoubleArray(9) { a.getDouble(it) }) }
         @JavascriptInterface fun expect(on: Boolean, n: Int) { cam.expect(on, n) }
         @JavascriptInterface fun rearm() { cam.rearm() }
-        @JavascriptInterface fun photo(id: Int): String = samples.photo(id)?.let { JSONObject().put("jpg", it).put("mm", 400).toString() } ?: "null"
+        @JavascriptInterface fun photo(id: Int): String = samples.photo(id)?.let { JSONObject().put("jpg", it).put("mm", 480).toString() } ?: "null"
         @JavascriptInterface fun fix(id: Int, x: Double, y: Double) { samples.fix(id, x, y) }
         @JavascriptInterface fun exportSamples() { io.execute { share() } }
         @JavascriptInterface fun tv(s: String) { tv.state = s; runOnUiThread { pres?.state(s) } }

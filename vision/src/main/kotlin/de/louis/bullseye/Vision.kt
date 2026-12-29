@@ -146,40 +146,75 @@ class Flat(val n: Int, val mm: Float, val rgb: ByteArray, /** false where the ca
     }
 }
 
-interface Brain { /** 6 x n x n floats in, 2 x n/2 x n/2 out */ fun coarse(x: FloatArray): FloatArray; fun fine(x: FloatArray): FloatArray }
+interface Brain { /** 6 x n x n floats in, 2 (mid: 3) x n/2 x n/2 out */ fun coarse(x: FloatArray): FloatArray; fun mid(x: FloatArray): FloatArray; fun fine(x: FloatArray): FloatArray }
 
-class Hit(val x: Float, val y: Float, val conf: Float, val tailX: Float, val tailY: Float)
+/** x, y = point of the dart in mm, tail = flight end in mm, cover = share of the change that the dart explains */
+class Hit(val x: Float, val y: Float, val conf: Float, val tailX: Float, val tailY: Float, val cover: Float = 1f)
 
+/** Finds a new dart between two pictures.
+ *  1. where: overview net on the whole board plus every patch that changed, also in the black ring
+ *  2. mid net (160 mm window): point, flight end and the line between them; the window moves along until the point is well inside
+ *  3. fine net (48 mm window): exact point */
 class DartNet(private val brain: Brain) {
-    private fun input(a: Flat, b: Flat): FloatArray { val m = a.n * a.n; val x = FloatArray(6 * m); val g = gain(a, b)
+    var trace: ((String) -> Unit)? = null
+    private fun input(a: Flat, b: Flat, g: FloatArray = gain(a, b)): FloatArray { val m = a.n * a.n; val x = FloatArray(6 * m)
         for (i in 0 until m) for (c in 0..2) { x[c * m + i] = (a.rgb[3 * i + c].toInt() and 255) / 255f; x[(c + 3) * m + i] = min(1f, (b.rgb[3 * i + c].toInt() and 255) / 255f * g[c]) }; return x }
     private fun sig(v: Float) = 1f / (1f + exp(-v))
-    private fun peak(o: FloatArray, m: Int, mm: Float): FloatArray { var bi = 0; for (i in 0 until m * m) if (o[i] > o[bi]) bi = i
+    private fun peak(o: FloatArray, m: Int, mm: Float, off: Int = 0): FloatArray { var bi = 0; for (i in 0 until m * m) if (o[off + i] > o[off + bi]) bi = i
         val cy = (bi / m).coerceIn(2, m - 3); val cx = (bi % m).coerceIn(2, m - 3); var s = 1e-6f; var sx = 0f; var sy = 0f
-        for (j in -2..2) for (i in -2..2) { val w = sig(o[(cy + j) * m + cx + i]); s += w; sx += w * i; sy += w * j }
-        return floatArrayOf((cx + sx / s + .5f - m / 2f) * 2 * mm, -(cy + sy / s + .5f - m / 2f) * 2 * mm, sig(o[bi])) }
-    private fun fine(da: (Float, Float) -> Flat, db: (Float, Float) -> Flat, cx: Float, cy: Float): FloatArray { val ca = da(cx, cy); val cb = db(cx, cy); val x = input(ca, cb); val f = brain.fine(x); val n = 96; val z = FloatArray(x.size); for (c in 0..5) for (y in 0 until n) for (i in 0 until n) z[(c * n + y) * n + i] = x[(c * n + y) * n + n - 1 - i]
-        val g = brain.fine(z); val m = 48; val o = FloatArray(m * m); for (y in 0 until m) for (i in 0 until m) o[y * m + i] = (f[y * m + i] + g[y * m + m - 1 - i]) / 2; val q = peak(o, m, .5f); return floatArrayOf(round(cx / .5f) * .5f + q[0], round(cy / .5f) * .5f + q[1], q[2]) }
-    /** before / after at 256 px and 0.5 mm detail pictures (800 px). */
-    fun find(a: Flat, b: Flat, da: Flat, db: Flat) = find(a, b, { x, y -> crop(da, x, y) }, { x, y -> crop(db, x, y) })
-    fun find(a: Flat, b: Flat, da: (Float, Float) -> Flat, db: (Float, Float) -> Flat): Hit? {
-        val o = brain.coarse(input(a, b)); val m = a.n / 2; val work = o.copyOf(m * m); var best: FloatArray? = null; var bs = 0f; var cs = 0f
-        for (k in 0..2) { val p = peak(work, m, a.mm); if (p[2] < (if (k == 0) .04f else .1f)) break
-            var q = fine(da, db, p[0], p[1]); if (hypot(q[0] - p[0], q[1] - p[1]) > 7f) { val r = fine(da, db, q[0], q[1]); if (r[2] > q[2] * .6f) q = r }
-            val s = sqrt(p[2]) * q[2]; if (s > bs) { bs = s; best = q; cs = p[2] }
-            val ix = (p[0] / (2 * a.mm) + m / 2f).toInt(); val iy = (-p[1] / (2 * a.mm) + m / 2f).toInt(); for (y in iy - 5..iy + 5) for (x in ix - 5..ix + 5) if (x in 0 until m && y in 0 until m) work[y * m + x] = -20f }
-        val t = best ?: return null; if (t[2] < .05f) return null; val conf = min(1f, max(t[2], 0f) * (.5f + .5f * min(1f, cs * 2)))
-        // straight line through all pixels of the dart; if the tip is hidden, the estimate is pulled onto it
-        val line = line(o, m, a.mm, t[0], t[1]); var x = t[0]; var y = t[1]
-        if (line != null && t[2] < .25f) { val dx = line[2]; val dy = line[3]; val u = (x - line[0]) * dx + (y - line[1]) * dy; val lx = line[0] + u * dx; val ly = line[1] + u * dy; if (hypot(lx - x, ly - y) < 8) { x = (x + lx) / 2; y = (y + ly) / 2 } }
-        return Hit(x, y, conf, line?.get(4) ?: x, line?.get(5) ?: y)
+        for (j in -2..2) for (i in -2..2) { val w = sig(o[off + (cy + j) * m + cx + i]); s += w; sx += w * i; sy += w * j }
+        return floatArrayOf((cx + sx / s + .5f - m / 2f) * 2 * mm, -(cy + sy / s + .5f - m / 2f) * 2 * mm, sig(o[off + bi])) }
+    private fun flip(x: FloatArray, n: Int): FloatArray { val z = FloatArray(x.size); val k = x.size / (n * n); for (c in 0 until k) for (y in 0 until n) for (i in 0 until n) z[(c * n + y) * n + i] = x[(c * n + y) * n + n - 1 - i]; return z }
+    private fun fine(da: (Float, Float) -> Flat, db: (Float, Float) -> Flat, cx: Float, cy: Float): FloatArray { val x = input(da(cx, cy), db(cx, cy)); val f = brain.fine(x); val g = flip(brain.fine(flip(x, 96)), 48); val o = FloatArray(48 * 48) { (f[it] + g[it]) / 2 }
+        val q = peak(o, 48, .5f); return floatArrayOf(round(cx / .5f) * .5f + q[0], round(cy / .5f) * .5f + q[1], q[2]) }
+    private class Mid(val x: Float, val y: Float, val p: Float, val tx: Float, val ty: Float, val tp: Float, val line: List<FloatArray>)
+    private fun mid(ma: (Float, Float) -> Flat, mb: (Float, Float) -> Flat, cx: Float, cy: Float, both: Boolean): Mid { val x = input(ma(cx, cy), mb(cx, cy)); val m = 64; var o = brain.mid(x); if (both) { val g = flip(brain.mid(flip(x, 128)), m); o = FloatArray(o.size) { (o[it] + g[it]) / 2 } }
+        val t = peak(o, m, 1.25f); val e = peak(o, m, 1.25f, 2 * m * m); val l = ArrayList<FloatArray>(); for (i in 0 until m * m) { val w = sig(o[m * m + i]); if (w > .3f) l += floatArrayOf(cx + (i % m + .5f - m / 2f) * 2.5f, cy - (i / m + .5f - m / 2f) * 2.5f, w) }
+        return Mid(cx + t[0], cy + t[1], t[2], cx + e[0], cy + e[1], e[2], l) }
+    /** places where something changed: middle of every patch, for long ones also both ends */
+    private fun spots(map: List<FloatArray>): List<FloatArray> { val c = 8f; val n = 66; val g = IntArray(n * n); fun id(p: FloatArray): Int { val i = (p[0] / c + n / 2).toInt().coerceIn(0, n - 1); val j = (p[1] / c + n / 2).toInt().coerceIn(0, n - 1); return j * n + i }
+        for (p in map) g[id(p)]++; val lab = IntArray(n * n); var k = 0; val st = ArrayDeque<Int>(); for (s in g.indices) { if (g[s] < 2 || lab[s] != 0) continue; k++; lab[s] = k; st.addLast(s); while (st.isNotEmpty()) { val u = st.removeLast(); for (dy in -2..2) for (dx in -2..2) { val x = u % n + dx; val y = u / n + dy; if (x < 0 || y < 0 || x >= n || y >= n) continue; val v = y * n + x; if (g[v] >= 2 && lab[v] == 0) { lab[v] = k; st.addLast(v) } } } }
+        val by = Array(k + 1) { ArrayList<FloatArray>() }; for (p in map) { val l = lab[id(p)]; if (l > 0) by[l] += p }; val o = ArrayList<FloatArray>()
+        for (q in by.filter { it.size >= 4 }.sortedByDescending { it.size }.take(3)) { val mx = q.sumOf { it[0].toDouble() } / q.size; val my = q.sumOf { it[1].toDouble() } / q.size; var a = 0.0; var b = 0.0; var d = 0.0; for (p in q) { val x = p[0] - mx; val y = p[1] - my; a += x * x; b += x * y; d += y * y }; val th = .5 * atan2(2 * b, a - d); val dx = cos(th); val dy = sin(th); val u = q.map { (it[0] - mx) * dx + (it[1] - my) * dy }.sorted(); val lo = u[u.size / 50]; val hi = u[u.size - 1 - u.size / 50]
+            if (hi - lo > 95) { o += floatArrayOf((mx + (lo + 45) * dx).toFloat(), (my + (lo + 45) * dy).toFloat(), q.size.toFloat()); o += floatArrayOf((mx + (hi - 45) * dx).toFloat(), (my + (hi - 45) * dy).toFloat(), q.size.toFloat()) } else o += floatArrayOf((mx + (lo + hi) / 2 * dx).toFloat(), (my + (lo + hi) / 2 * dy).toFloat(), q.size.toFloat()) }
+        return o }
+    /** before / after at 1.6 mm, 0.5 mm detail pictures */
+    fun find(a: Flat, b: Flat, da: Flat, db: Flat, map: List<FloatArray>) = find(a, b, { x, y -> crop(da, x, y) }, { x, y -> crop(db, x, y) }, { x, y -> half(da, x, y) }, { x, y -> half(db, x, y) }, map)
+    fun find(a: Flat, b: Flat, da: (Float, Float) -> Flat, db: (Float, Float) -> Flat, ma: (Float, Float) -> Flat, mb: (Float, Float) -> Flat, map: List<FloatArray>): Hit? {
+        val ca = inner(a); val cb = inner(b); val o = brain.coarse(input(ca, cb)); val m = 128; val work = o.copyOf(m * m); val c = ArrayList<FloatArray>()
+        for (k in 0..1) { val p = peak(work, m, a.mm); if (p[2] < (if (k == 0) .04f else .15f)) break; c += p; val ix = (p[0] / (2 * a.mm) + m / 2f).toInt(); val iy = (-p[1] / (2 * a.mm) + m / 2f).toInt(); for (y in iy - 6..iy + 6) for (x in ix - 6..ix + 6) if (x in 0 until m && y in 0 until m) work[y * m + x] = -20f }
+        for (s in spots(map)) if (c.none { hypot(it[0] - s[0], it[1] - s[1]) < 30 }) c += floatArrayOf(s[0], s[1], -1f)
+        val seen = ArrayList<FloatArray>(); val mids = ArrayList<FloatArray>(); var top: Hit? = null; var bs = 0f
+        for (s in c.take(4)) { var q = mid(ma, mb, s[0], s[1], false); if (q.p < .06f || mids.any { hypot(it[0] - q.x, it[1] - q.y) < 5 }) continue; mids += floatArrayOf(q.x, q.y)
+            for (i in 0..1) { val r = mid(ma, mb, q.x, q.y, true); val step = hypot(r.x - q.x, r.y - q.y); if (r.p > q.p * .5f) q = r; if (step < 12) break }
+            var f = fine(da, db, q.x, q.y); if (hypot(f[0] - q.x, f[1] - q.y) > 8) { val r = fine(da, db, f[0], f[1]); if (r[2] > f[2] * .6f) f = r }
+            // same point again from another start: nothing new
+            if (seen.any { hypot(it[0] - f[0], it[1] - f[1]) < 4 }) continue; seen += f; val t = tail(q, f[0], f[1], map, ma, mb)
+            // a point without a dart behind it (mouse pointer, writing in the video) counts little
+            val conf = sqrt(q.p * f[2]) * (if (hypot(t[0] - f[0], t[1] - f[1]) < 11 && map.size < 30) .45f else 1f)
+            // the right line explains most of what changed
+            val cover = if (map.size < 6) .5f else map.count { p -> seg(p, f[0], f[1], t[0], t[1]) } / map.size.toFloat(); val v = conf * sqrt(if (s[2] < 0) .3f else max(s[2], .1f)) * (.6f + .4f * cover)
+            trace?.invoke("    kand %.0f %.0f (%.2f) -> %.0f %.0f mitte %.2f fein %.1f %.1f %.2f deckt %.2f ende %.0f %.0f".format(s[0], s[1], s[2], q.x, q.y, q.p, f[0], f[1], f[2], cover, t[0], t[1])); if (v > bs) { bs = v; top = Hit(f[0], f[1], conf.coerceAtMost(1f), t[0], t[1], cover) }; if (conf > .5f && cover > .6f && s[2] > .4f) break }
+        return top?.takeIf { it.conf >= .08f }
     }
-    private fun line(o: FloatArray, m: Int, mm: Float, tx: Float, ty: Float): FloatArray? { var s = 0f; var mx = 0f; var my = 0f; val k = m * m; val pts = ArrayList<FloatArray>()
-        for (i in 0 until k) { val w = sig(o[k + i]); if (w < .35f) continue; val x = (i % m + .5f - m / 2f) * 2 * mm; val y = -(i / m + .5f - m / 2f) * 2 * mm; pts += floatArrayOf(x, y, w); s += w; mx += w * x; my += w * y }
-        if (pts.size < 5) return null; mx /= s; my /= s; var a = 0f; var b = 0f; var c = 0f; for (p in pts) { val x = p[0] - mx; val y = p[1] - my; a += p[2] * x * x; b += p[2] * x * y; c += p[2] * y * y }
-        val th = .5f * atan2(2 * b, a - c); var dx = cos(th); var dy = sin(th); if ((mx - tx) * dx + (my - ty) * dy < 0) { dx = -dx; dy = -dy }; val e = pts.maxOf { (it[0] - mx) * dx + (it[1] - my) * dy }; return floatArrayOf(mx, my, dx, dy, mx + e * dx, my + e * dy) }
+    private fun seg(p: FloatArray, x: Float, y: Float, tx: Float, ty: Float): Boolean { val dx = tx - x; val dy = ty - y; val l = dx * dx + dy * dy; val u = if (l < 1) 0f else (((p[0] - x) * dx + (p[1] - y) * dy) / l).coerceIn(0f, 1.1f); return hypot(p[0] - x - u * dx, p[1] - y - u * dy) < 9 + 16 * u }
+    /** flight end: from the net, or by following the line to the last pixel that belongs to the dart */
+    private fun tail(q0: Mid, x: Float, y: Float, map: List<FloatArray>, ma: (Float, Float) -> Flat, mb: (Float, Float) -> Flat): FloatArray { var q = q0; var dx = q.tx - x; var dy = q.ty - y
+        // direction: all line pixels as seen from the point
+        fun dir(l: List<FloatArray>): FloatArray? { var s = 0f; var mx = 0f; var my = 0f; for (p in l) { val r = hypot(p[0] - x, p[1] - y); if (r < 5) continue; val w = p[2] * r; s += w; mx += w * (p[0] - x) / r; my += w * (p[1] - y) / r }; if (s < 20) return null; val n = hypot(mx, my); return if (n < s * .6f) null else floatArrayOf(mx / n, my / n) }
+        val d = dir(q.line); val len = hypot(dx, dy); if (q.tp > .3f && len > 12) { if (d != null && (dx * d[0] + dy * d[1]) / len < .8f) { dx = d[0] * len; dy = d[1] * len } } else if (d != null) { var e = 0f; for (p in q.line) { val u = (p[0] - x) * d[0] + (p[1] - y) * d[1]; if (abs((p[0] - x) * d[1] - (p[1] - y) * d[0]) < 9 && u > e) e = u }; dx = d[0] * max(e, 14f); dy = d[1] * max(e, 14f)
+            // the dart leaves the window: look again further along
+            if (e > 50) { val r = mid(ma, mb, x + dx * .95f, y + dy * .95f, false); if (r.tp > .3f) { val vx = r.tx - x; val vy = r.ty - y; val l = hypot(vx, vy); if (l > e * .8f && (vx * d[0] + vy * d[1]) / l > .95f) { dx = vx; dy = vy } } } } else { if (len < 9 || q.tp < .15f) { // seen almost from the front: take what changed around the point
+                val c = map.filter { hypot(it[0] - x, it[1] - y) < 60 }; if (c.size < 5) return floatArrayOf(x, y); val mx = c.map { it[0] }.average().toFloat() - x; val my = c.map { it[1] }.average().toFloat() - y; val l = hypot(mx, my); if (l < 3) return floatArrayOf(x, y); val e = c.maxOf { ((it[0] - x) * mx + (it[1] - y) * my) / l }; dx = mx / l * e; dy = my / l * e } }
+        var l = hypot(dx, dy); if (l < 1) return floatArrayOf(x, y); val ux = dx / l; val uy = dy / l
+        // changed pixels directly behind the found end still belong to the dart
+        val u = map.map { floatArrayOf((it[0] - x) * ux + (it[1] - y) * uy, abs((it[0] - x) * uy - (it[1] - y) * ux)) }.filter { it[1] < 10 + max(0f, it[0]) * .06f && it[0] > l - 6 }.map { it[0] }.sorted(); for (v in u) { if (v > l + 9 || v > 230) break; if (v > l) l = v }
+        return floatArrayOf(x + ux * l, y + uy * l) }
+    private fun inner(a: Flat): Flat { if (a.n == 256) return a; val n = 256; val k = (a.n - n) / 2; val o = ByteArray(n * n * 3); for (y in 0 until n) a.rgb.copyInto(o, 3 * y * n, 3 * ((y + k) * a.n + k), 3 * ((y + k) * a.n + k + n)); return Flat(n, a.mm, o) }
     fun crop(d: Flat, cx: Float, cy: Float): Flat { val n = 96; val o = ByteArray(n * n * 3); val x0 = round(cx / d.mm).toInt() + d.n / 2 - n / 2; val y0 = -round(cy / d.mm).toInt() + d.n / 2 - n / 2
         for (y in 0 until n) for (x in 0 until n) { val u = (x + x0).coerceIn(0, d.n - 1); val v = (y + y0).coerceIn(0, d.n - 1); for (c in 0..2) o[3 * (y * n + x) + c] = d.rgb[3 * (v * d.n + u) + c] }; return Flat(n, d.mm, o) }
+    /** 160 mm window at 1.25 mm from the detail picture */
+    fun half(d: Flat, cx: Float, cy: Float): Flat { val h = doubleArrayOf(1 / d.mm.toDouble(), 0.0, d.n / 2.0, 0.0, -1 / d.mm.toDouble(), d.n / 2.0, 0.0, 0.0, 1.0); return Flat.warp(Img.of(d.rgb, d.n, d.n, 3, 3 * d.n, 0), h, 128, 1.25f, cx, cy, 2) }
     companion object { /** brightness change between two pictures (median ratio) */
         fun gain(a: Flat, b: Flat): FloatArray { val g = FloatArray(3); val m = a.n * a.n; val st = max(1, m / 2500); for (c in 0..2) { val r = ArrayList<Float>(); var i = 0; while (i < m) { val p = a.rgb[3 * i + c].toInt() and 255; val q = b.rgb[3 * i + c].toInt() and 255; if (p in 25..240 && q in 15..245) r += p.toFloat() / q; i += st }; r.sort(); g[c] = if (r.size < 30) 1f else r[r.size / 2].coerceIn(.6f, 1.6f) }; return g } }
 }

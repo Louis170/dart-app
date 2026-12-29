@@ -1,0 +1,1 @@
+A=app/src/main/assets; TRACE=1 tool/build/install/tool/bin/tool seq /tmp/$1.raw 960 960 15 $A/coarse.onnx $A/fine.onnx > /tmp/$1.txt 2>&1; tail -1 /tmp/$1.txt; python3 t_sum.py /tmp/$1 | grep -v "^\["

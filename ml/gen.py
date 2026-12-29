@@ -3,7 +3,7 @@ H=os.path.dirname(os.path.abspath(__file__));lib=ctypes.CDLL(H+'/librender.so')
 F=ctypes.POINTER(ctypes.c_float);fp=lambda a:a.ctypes.data_as(F)
 B=np.load(H+'/boards.npy',mmap_mode='r');ND=33
 def ren(tex,darts,L,amb,cam,N,cx,cy,mm,spp,seed):
-    d=np.ascontiguousarray(darts,np.float32).reshape(-1,ND);L=np.ascontiguousarray(L,np.float32);out=np.empty((N,N,3),np.float32)
+    d=np.ascontiguousarray(darts,np.float32).reshape(-1,globals()["ND"]);L=np.ascontiguousarray(L,np.float32);out=np.empty((N,N,3),np.float32)
     lib.render(tex.ctypes.data_as(ctypes.c_void_p),1040,ctypes.c_float(.5),fp(d),len(d),fp(L),len(L),fp(np.asarray(amb,np.float32)),fp(np.asarray(cam,np.float32)),N,ctypes.c_float(cx),ctypes.c_float(cy),ctypes.c_float(mm),spp,ctypes.c_uint32(seed),fp(out));return out
 def dartset(R):
     p=np.zeros(ND,np.float32);p[7]=R.uniform(20,34);p[8]=R.uniform(40,56);p[9]=R.uniform(28,56);p[10]=R.uniform(30,46);p[11]=R.uniform(2.9,4.1);p[12]=R.uniform(1.9,3.2);p[13]=R.uniform(14,23);p[14]=R.randint(4)
@@ -39,7 +39,7 @@ def scene(seed):
         p=(mine if R.rand()<.85 else sets[1]).copy();q=point(R,near);near=q if near is None else near
         p[0:2]=q;p[2]=0;p[3:6]=direction(R);p[6]=R.rand()*6.28
         dep=R.uniform(0,9);p[7]=max(8,p[7]-dep);ds.append(p)
-    S['old']=np.array(ds[:-1]).reshape(-1,ND);S['new']=ds[-1]
+    S['old']=np.array(ds[:-1]).reshape(-1,globals()["ND"]);S['new']=ds[-1]
     old2=S['old'].copy()
     if len(old2):
         for k in range(len(old2)):

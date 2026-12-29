@@ -16,9 +16,9 @@ import kotlin.math.*
 
 class OrtBrain(c: android.content.Context) : Brain {
     private val e = OrtEnvironment.getEnvironment(); private val o = OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) }
-    private val a = e.createSession(c.assets.open("coarse.onnx").use { it.readBytes() }, o); private val b = e.createSession(c.assets.open("fine.onnx").use { it.readBytes() }, o)
+    private val a = e.createSession(c.assets.open("coarse.onnx").use { it.readBytes() }, o); private val b = e.createSession(c.assets.open("fine.onnx").use { it.readBytes() }, o); private val d = e.createSession(c.assets.open("mid.onnx").use { it.readBytes() }, o)
     private fun run(s: OrtSession, x: FloatArray, n: Long): FloatArray = OnnxTensor.createTensor(e, FloatBuffer.wrap(x), longArrayOf(1, 6, n, n)).use { t -> s.run(mapOf("x" to t)).use { r -> val f = (r[0] as OnnxTensor).floatBuffer; FloatArray(f.remaining()).also { f.get(it) } } }
-    override fun coarse(x: FloatArray) = run(a, x, 256); override fun fine(x: FloatArray) = run(b, x, 96)
+    override fun coarse(x: FloatArray) = run(a, x, 256); override fun mid(x: FloatArray) = run(d, x, 128); override fun fine(x: FloatArray) = run(b, x, 96)
 }
 
 class CamEngine(private val act: MainActivity) : Eye.Listener {
