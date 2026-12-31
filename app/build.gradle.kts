@@ -3,7 +3,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 val key = Properties().apply { val f = rootProject.file("key/key.properties"); if (f.exists()) f.inputStream().use { load(it) } }
 android {
     namespace = "de.louis.bullseye"; compileSdk = 35
-    defaultConfig { applicationId = "de.louis.bullseye"; minSdk = 28; targetSdk = 35; versionCode = 3; versionName = "1.2.0"; ndk { abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a") }; buildConfigField("String", "REPO", "\"Louis170/dart-app\"") }
+    defaultConfig { applicationId = "de.louis.bullseye"; minSdk = 28; targetSdk = 35; versionCode = 4; versionName = "1.3.0"; ndk { abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a") }; buildConfigField("String", "REPO", "\"Louis170/dart-app\"") }
     buildFeatures { buildConfig = true }
     signingConfigs { if (key.isNotEmpty()) create("fest") { storeFile = rootProject.file(key.getProperty("storeFile")); storePassword = key.getProperty("storePassword"); keyAlias = key.getProperty("keyAlias"); keyPassword = key.getProperty("keyPassword") } }
     buildTypes { release { isMinifyEnabled = false; if (key.isNotEmpty()) signingConfig = signingConfigs.getByName("fest") } }

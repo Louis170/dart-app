@@ -1,0 +1,1 @@
+A=app/src/main/assets; unset TRACE; for n in "$@"; do [ -f /tmp/g_$n.raw ] || python3 sim6.py $n | grep -v bullseye > /tmp/g_$n.txt; echo "== $n"; cut -c1-300 /tmp/g_$n.txt 2>/dev/null; [ -n "$T" ] && export TRACE=1; ${TOOL:-tool/build/install/tool/bin/tool} game /tmp/g_$n.raw 1280 720 10 $A/coarse.onnx $A/fine.onnx /tmp/g_$n.cmd 2>/dev/null | grep -v GRID; done

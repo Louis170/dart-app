@@ -12,7 +12,7 @@ async def main():
         ev=lambda t,o:pg.evaluate('([t,o])=>onNative(t,o)',[t,o])
         await ev('state',{'s':'ready'});LV=json.load(open('/tmp/live.json'));await ev('live',LV)
         for i,(x,y) in enumerate([(0,103),(3,101),(-2,104)]):await ev('dart',{'id':i+1,'x':x,'y':y,'conf':.9})
-        await pg.wait_for_timeout(1900);await ev('takeout',{});await ev('dart',{'id':4,'x':0,'y':130,'conf':.9});await ev('takeout',{});await ev('dart',{'id':5,'x':1,'y':103,'conf':.9});await ev('live',LV);await pg.wait_for_timeout(400);await pg.screenshot(path=f'/tmp/{nm}3.png');print('Musik',await pg.evaluate('[__ui.music.lv,__ui.music.on]'),await pg.evaluate("__ui.pron('Louis, du brauchst Triple 20, Bullseye. Checkout. Double Out.')"))
+        await pg.wait_for_timeout(1900);await ev('takeout',{'seen':True});await ev('dart',{'id':4,'x':0,'y':130,'conf':.9});await ev('takeout',{'seen':True});await ev('dart',{'id':5,'x':1,'y':103,'conf':.9});await ev('live',LV);await pg.wait_for_timeout(400);await pg.screenshot(path=f'/tmp/{nm}3.png');print('Musik',await pg.evaluate('[__ui.music.lv,__ui.music.on]'),await pg.evaluate("__ui.pron('Louis, du brauchst Triple 20, Bullseye. Checkout. Double Out.')"))
         r=await pg.evaluate('[__ui.g.players.map(p=>p.rem),__ui.g.turn,__said]');print(nm,r)
         await pg.click('[data-a=slot][data-v="0"]');await pg.wait_for_timeout(100);await pg.screenshot(path=f'/tmp/{nm}4.png');await pg.click('[data-a=mul][data-v="3"]');await pg.click('[data-a=key][data-v="19"]');r=await pg.evaluate('__ui.g.players[0].rem');assert r==301-180-57,r
         await pg.click('[data-a=undo]');assert await pg.evaluate('__ui.g.players[0].rem')==61;await pg.click('[data-a=undo]');assert await pg.evaluate('__ui.g.players[0].rem')==121

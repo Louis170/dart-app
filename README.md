@@ -21,6 +21,7 @@ Dart-App für Android. Das Handy steht auf einem Stativ, erkennt die Treffer mit
 - Training: selbst erzeugte 3D-Bilder und Fotos aus dem DeepDarts-Datensatz (McNally u. a., 2021, DOI 10.21227/05e7-xs69).
 - Zusätzliche echte Fotos: dartscribe (geforcefan, Hugging Face, CC BY-SA 4.0), nur zum Training und Messen, Bilder sind nicht enthalten.
 - Stadion-Moderator: 266 vorab erzeugte Clips mit Chatterbox Multilingual (Resemble AI, MIT), Hall, Jubel und Bass selbst berechnet, keine echte Person nachgeahmt.
+- Stimme "Sprecher": vorproduzierte Ansagen in `assets/sprecher`, erzeugt mit Qwen3-TTS (Apache 2.0). Die Stimme ist aus einer Beschreibung entstanden und keiner echten Person nachgebildet.
 - Stimme: Piper-Modell "thorsten_emotional" (Thorsten-Voice, CC0), Sprachausgabe über sherpa-onnx (Apache 2.0), Aussprachedaten von eSpeak NG (GPL 3).
 - Musik und Holztexturen: selbst erzeugt.
 - Schriften: Barlow und Barlow Condensed (SIL Open Font License).

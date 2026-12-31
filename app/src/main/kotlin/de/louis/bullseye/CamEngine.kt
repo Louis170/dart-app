@@ -23,7 +23,7 @@ class OrtBrain(c: android.content.Context) : Brain {
 
 class CamEngine(private val act: MainActivity) : Eye.Listener {
     private val ex = Executors.newSingleThreadExecutor(); private val side = Executors.newSingleThreadExecutor(); private val finder = BoardFinder(); private val eye by lazy { Eye(finder, DartNet(OrtBrain(act)), this) { side.execute(it) } }
-    @Volatile var live = false; private var cam: Camera? = null; private var prov: ProcessCameraProvider? = null; private var ana: ImageAnalysis? = null; private var z = 1f; private var on = false; private var buf = ByteArray(0); private var lastLive = 0L; private var turn = act.prefs.getInt("turn", 0); private var manual: DoubleArray? = null; private var now: Img? = null; private var focused = false
+    @Volatile var live = false; private var cam: Camera? = null; private var prov: ProcessCameraProvider? = null; private var ana: ImageAnalysis? = null; private var z = 1f; private var on = false; private var buf = ByteArray(0); private var lastLive = 0L; private val pending = java.util.concurrent.atomic.AtomicInteger(); private var turn = act.prefs.getInt("turn", 0); private var manual: DoubleArray? = null; private var now: Img? = null; private var focused = false
 
     fun start() { if (on) return; on = true; focused = false; val f = ProcessCameraProvider.getInstance(act); f.addListener({ try { if (!on) return@addListener; val p = f.get(); prov = p; p.unbindAll()
         val sel = ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY).setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build()
@@ -40,23 +40,26 @@ class CamEngine(private val act: MainActivity) : Eye.Listener {
     fun search() { ex.execute { turn = 0; act.prefs.edit().putInt("turn", 0).apply(); eye.twist = 0; eye.search(); focused = false } }
     fun manual(h: DoubleArray) { ex.execute { manual = h } }
     fun twist(k: Int) { ex.execute { turn = Math.floorMod(turn + k, 10); act.prefs.edit().putInt("turn", turn).apply(); eye.twist = turn; eye.spin(k) } }
-    fun expect(b: Boolean, n: Int) { ex.execute { eye.expect = b; eye.count = n } }
+    fun expect(b: Boolean, n: Int) { ex.execute { eye.expect = b; eye.turn(n) } }
     fun rearm() { ex.execute { eye.rearm() } }
 
     private fun frame(p: ImageProxy) { val pl = p.planes[0]; val n = pl.buffer.remaining(); if (buf.size < n + 8) buf = ByteArray(n + 8); pl.buffer.get(buf, 0, n); val im = Img.of(buf, p.width, p.height, pl.pixelStride, pl.rowStride, p.imageInfo.rotationDegrees); val t = SystemClock.elapsedRealtime(); eye.scan = !live; eye.twist = turn
         manual?.let { eye.forget(); eye.place(im, Geo.denorm(it, im.w, im.h), 1.0); manual = null }
-        eye.frame(im, t); if (t - lastLive > 125) { lastLive = t; show(im) } }
+        eye.frame(im, t); if (t - lastLive > (if (act.tvWatching()) 90 else 125) && pending.get() < 2) { lastLive = t; show(im) } }
     private fun mark(q: Seen): JSONObject = JSONObject().put("x", q.x.toDouble()).put("y", q.y.toDouble()).put("tx", q.tailX.toDouble()).put("ty", q.tailY.toDouble())
     /** the picture for the screen together with everything that was recognised in it */
     private fun show(im: Img) { val h = eye.h; val good = h != null && eye.lost == 0; var x0 = 0.0; var y0 = 0.0; var cw = im.w.toDouble(); var chh = im.h.toDouble()
         if (good && !live) { val q = (0 until 24).map { val a = it * PI / 12; Geo.map(h!!, 232 * sin(a), 232 * cos(a)) }; val l = q.minOf { it[0] }; val r = q.maxOf { it[0] }; val u = q.minOf { it[1] }; val d = q.maxOf { it[1] }; val s = (max(r - l, d - u) * 1.06).coerceIn(80.0, max(im.w, im.h).toDouble()); val bw = min(s, im.w.toDouble()); val bh = min(s, im.h.toDouble()); x0 = ((l + r) / 2 - bw / 2).coerceIn(0.0, im.w - bw); y0 = ((u + d) / 2 - bh / 2).coerceIn(0.0, im.h - bh); cw = bw; chh = bh }
-        val s = (if (live) 960 else 680) / max(cw, chh); val w = (cw * s).toInt(); val hh = (chh * s).toInt(); val px = IntArray(w * hh); for (y in 0 until hh) { val v = min(im.h - 1, (y0 + y / s).toInt()); for (x in 0 until w) { val u = min(im.w - 1, (x0 + x / s).toInt()); px[y * w + x] = (255 shl 24) or (im.ch(u, v, 0) shl 16) or (im.ch(u, v, 1) shl 8) or im.ch(u, v, 2) } }
+        val tv = act.tvWatching(); val s = (if (live) 960 else if (tv) 900 else 680) / max(cw, chh); val w = (cw * s).toInt(); val hh = (chh * s).toInt(); val px = IntArray(w * hh); for (y in 0 until hh) { val v = min(im.h - 1, (y0 + y / s).toInt()); for (x in 0 until w) { val u = min(im.w - 1, (x0 + x / s).toInt()); px[y * w + x] = (255 shl 24) or (im.ch(u, v, 0) shl 16) or (im.ch(u, v, 1) shl 8) or im.ch(u, v, 2) } }
         val o = JSONObject(); if (good) { val a = h!!; o.put("H", JSONArray(DoubleArray(9) { when (it) { 0, 1, 2 -> (a[it] - x0 * a[6 + it]) / cw; 3, 4, 5 -> (a[it] - y0 * a[3 + it]) / chh; else -> a[it] } }.toList()))
             o.put("k", JSONArray(eye.tr.knots.map { JSONArray(listOf(it.x.roundToInt(), it.y.roundToInt(), if (it.ok) 1 else 0)) }))
-            o.put("d", JSONArray(eye.darts.map { mark(it) })); val m = eye.maybe; if (m != null) o.put("m", mark(m)) }
-        side.execute { val b = Bitmap.createBitmap(px, w, hh, Bitmap.Config.ARGB_8888); val out = ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.JPEG, 70, out); b.recycle(); o.put("jpg", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)); act.js("live", o) } }
+            rings?.let { o.put("r", it) }; o.put("d", JSONArray(eye.darts.map { mark(it) })); val m = eye.maybe; if (m != null) o.put("m", mark(m)) }
+        pending.incrementAndGet(); side.execute { try { val b = Bitmap.createBitmap(px, w, hh, Bitmap.Config.ARGB_8888); val out = ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.JPEG, 70, out); b.recycle(); o.put("jpg", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)); act.js("live", o); if (tv) act.tvLive(o.toString()) } catch (_: Throwable) {} finally { pending.decrementAndGet() } } }
     override fun state(s: String) { act.js("state", JSONObject().put("s", s)) }
     override fun dart(h: Hit, before: Flat, after: Flat) { val id = act.samples.add(before, after, h); act.js("dart", JSONObject().put("id", id).put("x", h.x.toDouble()).put("y", h.y.toDouble()).put("conf", h.conf.toDouble()).put("tx", h.tailX.toDouble()).put("ty", h.tailY.toDouble())) }
-    override fun takeout() { act.js("takeout", JSONObject()) }
+    override fun takeout(seen: Boolean) { act.js("takeout", JSONObject().put("seen", seen)) }
+    override fun rings(r: FloatArray) { rings = JSONArray(r.map { (it * 10).roundToInt() / 10.0 }); act.js("rings", JSONObject().put("r", rings)) }
+    @Volatile private var rings: JSONArray? = null
+    override fun board(empty: Boolean) { act.js("board", JSONObject().put("empty", empty)) }
     override fun grid(h: DoubleArray, w: Int, hh: Int, score: Double) { if (!focused) { focused = true; act.runOnUiThread { focus(h, w, hh) } } }
 }

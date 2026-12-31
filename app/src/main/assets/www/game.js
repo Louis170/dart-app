@@ -270,5 +270,6 @@ function excite(g) {
   if (g.mode === 'shanghai' && new Set(g.darts.filter(q => q.n === g.round).map(q => q.m)).size === 2 && !g.wait) return 2;
   const r = M.rounds ? M.rounds(g) - g.round : 9; return r === 0 && many ? 2 : r <= 1 ? 1 : 0;
 }
-root.Dart = { excite, ORDER, R, MODES, AIMS, val, fromXY, center, short, spoken, parse, checkout, x01Path, values, sigmaFor, create, addDart, next, target, view, botThrow, clone, hydrate, avg3 };
+const fromSpoken = t => { if (t === 'Bullseye') return { n: 25, m: 2 }; if (t === 'Single Bull') return { n: 25, m: 1 }; const q = /^(Triple |Doppel )?(\d+)$/.exec(t); return q ? { n: +q[2], m: q[1] === 'Triple ' ? 3 : q[1] ? 2 : 1 } : { n: 0, m: 0 }; };
+root.Dart = { excite, fromSpoken, ORDER, R, MODES, AIMS, val, fromXY, center, short, spoken, parse, checkout, x01Path, values, sigmaFor, create, addDart, next, target, view, botThrow, clone, hydrate, avg3 };
 })(typeof window !== 'undefined' ? window : module.exports);
